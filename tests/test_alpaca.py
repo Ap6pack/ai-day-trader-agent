@@ -238,6 +238,10 @@ def test_flatten_owned_cancels_legs_then_sells_only_the_agents_shares(live, monk
                "client_order_id": "newsbot-a",
                "legs": [{"id": "tp1", "side": "sell", "filled_qty": "0", "status": "new"}]}]
     calls = fake_live_api(monkeypatch, todays=todays)
+    monkeypatch.setattr(alpaca, "positions", lambda: [{"symbol": "NVDA", "qty": "105"}])
+    cancel = alpaca.cancel_order
+    monkeypatch.setattr(alpaca, "cancel_order",
+                        lambda oid: (cancel(oid), todays[0]["legs"][0].update(status="canceled")))
     alpaca.flatten_owned("newsbot-")
     deletes = [c[1] for c in calls if c[0] == "DELETE"]
     [(_, url, kwargs)] = posted(calls)
@@ -284,8 +288,10 @@ def test_flatten_owned_continues_past_a_refused_symbol(live, monkeypatch):
         sold.append(payload["symbol"])
         return {}
 
-    monkeypatch.setattr(alpaca, "owned_positions", lambda prefix: {
-        s: {"qty": 2.0, "open_order_ids": []} for s in ("AMD", "NVDA")})
+    fake_live_api(monkeypatch, todays=[
+        {"id": s, "symbol": s, "side": "buy", "filled_qty": "2", "status": "filled",
+         "client_order_id": f"newsbot-{s}"} for s in ("AMD", "NVDA")])
+    monkeypatch.setattr(alpaca, "positions", lambda: [{"symbol": s, "qty": "2"} for s in ("AMD", "NVDA")])
     monkeypatch.setattr(alpaca, "submit_order", submit)
     with pytest.raises(alpaca.FlattenError, match="AMD"):
         alpaca.flatten_owned("newsbot-", wait_seconds=-1)

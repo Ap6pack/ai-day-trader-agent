@@ -33,6 +33,7 @@ class Broker:
         self.orders = []
         self.mode = mode
         self.owned = {}
+        self.closed = []
         self.max_live = 1000
         self.flattened = 0
 
@@ -49,6 +50,11 @@ class Broker:
 
     def max_live_qty(self, price):
         return self.max_live
+
+    def close_owned(self, prefix, symbol):
+        self.closed.append(symbol)
+        qty = self.owned.pop(symbol, 0)
+        return {"id": "flat-1", "status": "accepted", "qty": str(int(qty))} if qty else None
 
     def flatten_owned(self, prefix):
         assert prefix == "autopilot-"
@@ -223,11 +229,21 @@ def test_live_mode_sizes_on_live_equity_and_only_its_own_shares(setup):
     trader.run_cycle(RunConfig(["NVDA", "AMD"], 300, "live"))
     assert calls[0][1] == 20000 and calls[0][3] == "alpaca LIVE equity"
     assert calls[1][2] == 2.0  # held = autopilot-owned shares, not the account's 3
-    buy, sell = broker.orders
-    assert buy["order_class"] == "bracket" and sell["side"] == "sell" and sell["qty"] == "2"
+    [buy] = broker.orders
+    assert buy["order_class"] == "bracket"
+    assert broker.closed == ["AMD"]  # its stop and target are canceled before the sale
     assert all(o["client_order_id"].startswith("autopilot-") for o in broker.orders)
     details = [e["detail"] for e in journal.events(10) if e["kind"] == ORDER_EVENT]
     assert all(d.startswith("LIVE ") for d in details)
+
+
+def test_live_sell_when_the_stop_filled_first_sells_nothing(setup):
+    trader, journal, portfolios, broker, events, results, calls = setup
+    broker.mode, broker.owned = "live", {"AMD": 2.0}
+    broker.close_owned = lambda prefix, symbol: None
+    outcome = trader.act(decision("AMD", rec="SELL", qty=2), RunConfig(["AMD"], 300, "live"))
+    assert outcome["action"] == "none" and "already closed" in outcome["reason"]
+    assert broker.orders == [] and journal.events(10) == []
 
 
 def test_live_buy_is_capped_by_the_live_order_limit(setup):

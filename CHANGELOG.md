@@ -25,6 +25,12 @@ All notable changes to this project will be documented in this file.
   uvicorn 0.58.0, requests 2.34.2, pytest 9.2.0, httpx 0.29.0.
 
 ### Fixed
+- Closing an agent's position could sell your own shares, or open a short. The agents now
+  cancel their open orders in the symbol (entries that may still fill included), wait until
+  each has finished, recount, and sell no more than the account holds. A retry after a lost
+  answer, or the bot and its cron backup closing at once, sells only once.
+- An autopilot SELL cancels that position's stop and target first. Left open on a live
+  account, they could later sell the same number of shares again.
 - A strategy that disagrees now lowers the confidence even when another one agrees. The
   disagreement used to be ignored, so conflicted trades were sized too large and could pass
   the autopilot's minimum confidence. Not comparable with confidences journaled before.

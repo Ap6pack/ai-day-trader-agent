@@ -433,8 +433,19 @@ class AutoTrader:
                                                        source="autopilot", note=result["reason"][:200])
                     detail, payload = f"recorded {rec} {qty} {symbol} @ {price} in {config.portfolio}", {"fill": fill}
                 else:
-                    payload = self._paper_order(result)
-                    order = self.broker.submit_order(payload)
+                    if rec == "SELL" and self.broker.owned_qty(ORDER_PREFIX, symbol) >= 1:
+                        # Its stop and target must go first: left open, they would later sell
+                        # the same number of shares again, out of your own.
+                        order = self.broker.close_owned(ORDER_PREFIX, symbol)
+                        if order is None:
+                            reason = "already closed by its stop or target"
+                            self._event("order_skipped", symbol, "warning", f"{symbol}: {rec} not placed - {reason}")
+                            return {"symbol": symbol, "action": "none", "reason": reason}
+                        qty = int(float(order.get("qty") or qty))
+                        payload = {"close_owned": symbol, "qty": qty}
+                    else:
+                        payload = self._paper_order(result)
+                        order = self.broker.submit_order(payload)
                     label = "LIVE" if config.mode == "live" else "paper"
                     detail = f"{label} {rec} {qty} {symbol} order {str(order.get('id', ''))[:8]}"
                     payload = {"request": payload, "order_id": order.get("id"), "status": order.get("status")}
