@@ -24,8 +24,12 @@ Alpaca account is LIVE (trader.alpaca), each ticket order must be confirmed
 by typing LIVE, and the ALPACA_LIVE_* limits apply to buys.
 
 The news bot itself runs on its own (python -m trader.newsbot run): the desk can
-pause and resume its trading but does not start it or change its rules. Access: binds to 127.0.0.1 by default. Set DESK_TOKEN to
-require a token (needed if you bind to another interface with DESK_HOST).
+pause and resume its trading but does not start it or change its rules.
+
+Access: binds to 127.0.0.1 by default. Without DESK_TOKEN it answers only its own
+page on this machine: other websites open in your browser are refused (see
+DeskAccess). Set DESK_TOKEN to require a token (needed if you bind to another
+interface with DESK_HOST, or open the desk under another host name).
 """
 
 from __future__ import annotations
@@ -42,12 +46,15 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
+from urllib.parse import urlsplit
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
+from starlette.datastructures import Headers, MutableHeaders
+from starlette.responses import JSONResponse
 
 from trader import alpaca, analysis, autotrader, config, jev_news, market_feed, newsbot
 from trader.journal import Journal
@@ -80,6 +87,63 @@ def desk_token() -> Optional[str]:
 def token_ok(token: Optional[str]) -> bool:
     expected = desk_token()
     return expected is None or (token is not None and hmac.compare_digest(token, expected))
+
+
+LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+
+
+def browser_refusal(path: str, headers: Headers) -> "Optional[Tuple[int, str]]":
+    """(status, reason) if a request to a desk without a token must be refused, else None.
+
+    Binding to 127.0.0.1 keeps other machines out, not other websites: a page open in
+    this machine's browser can send requests here too. Three things give it away:
+      * Host: a site that re-points its own name at 127.0.0.1 (DNS rebinding) still
+        sends that name.
+      * Origin: set by the browser on every WebSocket and every cross-origin POST.
+      * Sec-Fetch-Site: covers cross-site GETs, which carry no Origin.
+    Pages cannot forge any of them. Tools like curl send none but Host, and still work.
+    """
+    host = headers.get("host", "")
+    try:
+        name = urlsplit(f"//{host}").hostname
+    except ValueError:
+        name = None
+    if name not in LOCAL_HOSTS:
+        return 400, ("Without DESK_TOKEN the desk only answers on localhost or 127.0.0.1. "
+                     "Open it there, or set DESK_TOKEN to use another address")
+    origin = headers.get("origin")
+    if origin is not None and origin.lower().partition("://")[2] != host.lower():
+        return 403, "Refused: this request came from another website"
+    if path.startswith(("/api/", "/ws/")) and headers.get("sec-fetch-site") in ("cross-site", "same-site"):
+        return 403, "Refused: this request came from another website"
+    return None
+
+
+class DeskAccess:
+    """ASGI middleware: refuses other websites when there is no DESK_TOKEN, and never lets
+    a page put the desk in a frame. With a token these checks are not needed, since another
+    site cannot know it, and they would break desks behind a reverse proxy."""
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] not in ("http", "websocket"):
+            return await self.app(scope, receive, send)
+        refusal = browser_refusal(scope["path"], Headers(scope=scope)) if desk_token() is None else None
+        if refusal and scope["type"] == "websocket":
+            return await send({"type": "websocket.close", "code": 4403, "reason": refusal[1]})
+        if refusal:
+            return await JSONResponse({"detail": refusal[1]}, status_code=refusal[0])(scope, receive, send)
+
+        async def send_unframed(message: Any) -> None:
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                headers["X-Frame-Options"] = "DENY"
+                headers["Content-Security-Policy"] = "frame-ancestors 'none'"
+            await send(message)
+
+        await self.app(scope, receive, send_unframed)
 
 
 def default_watchlist() -> List[str]:
@@ -682,6 +746,7 @@ def create_app(journal: Optional[Journal] = None, background: bool = True,
         await hub.stop()
 
     app = FastAPI(title="ADT Desk", docs_url=None, redoc_url=None, lifespan=lifespan)
+    app.add_middleware(DeskAccess)
     app.state.hub = hub
     app.state.autopilot = pilot
     app.state.portfolios = portfolios

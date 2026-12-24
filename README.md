@@ -175,10 +175,8 @@ After the close, `trader.autopilot` starts Claude Code unattended (`claude -p`, 
 ## Real money (Alpaca live)
 
 > **Not ready for unattended real money.** Two independent reviews found defects that
-> are not yet fixed, including
-> flattening that can double-sell or strand a working entry, a daily order cap that
-> concurrent agents can exceed, and a dashboard that, with no token set, a page on
-> another origin can read and drive. Each is reproduced by a test in
+> are not yet fixed, including flattening that can double-sell or strand a working entry,
+> and a daily order cap that concurrent agents can exceed. Each is reproduced by a test in
 > [`tests/regressions/`](tests/regressions/) and listed with its severity in
 > [`FINDINGS.md`](tests/regressions/FINDINGS.md). The switches below work as described;
 > the problem is what happens around them.
@@ -304,7 +302,9 @@ Everything streams live:
   daily review can tell them apart from the agents'.
 
 It binds to `127.0.0.1`. To open it from another machine set `DESK_TOKEN` and
-`DESK_HOST`; the desk refuses a non-local bind without a token.
+`DESK_HOST`; the desk refuses a non-local bind without a token. Without a token it answers only its own
+page at `localhost` or `127.0.0.1` and refuses requests from other websites open in your
+browser; behind a reverse proxy or another host name, set `DESK_TOKEN`.
 
 Charts are drawn with [TradingView](https://www.tradingview.com/) Lightweight Charts™
 (Apache 2.0, bundled in `static/vendor/lightweight-charts`).

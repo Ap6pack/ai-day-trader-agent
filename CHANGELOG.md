@@ -7,6 +7,10 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Security
+- Without `DESK_TOKEN`, another website open in your browser could read the desk's account
+  stream, cancel orders, and through DNS rebinding place them. The desk now answers only
+  its own page at `localhost` or `127.0.0.1`, and cannot be put in a frame. Any other
+  address needs `DESK_TOKEN`.
 - The order guard let Robinhood's OCO tool, `place_advanced_order`, through unchecked, in
   review-only mode too. It now follows the same rules as other equity orders, and any
   `place_*` tool the guard does not know is blocked.

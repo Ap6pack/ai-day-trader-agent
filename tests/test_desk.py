@@ -19,6 +19,8 @@ def journal(tmp_path):
 
 @pytest.fixture
 def env(monkeypatch):
+    # Starlette's TestClient always sends Host: testserver.
+    monkeypatch.setattr(desk, "LOCAL_HOSTS", desk.LOCAL_HOSTS | {"testserver"})
     for name in ("DESK_TOKEN", "DESK_DEMO_MODE", "ALPACA_API_KEY", "ALPACA_SECRET_KEY", "TYPESAFE_API_KEY",
                  "NEWSBOT_SYMBOLS", "NEWSBOT_EXECUTION", "ALPACA_TRADING_BASE_URL", "ALPACA_LIVE_TRADING"):
         monkeypatch.delenv(name, raising=False)
