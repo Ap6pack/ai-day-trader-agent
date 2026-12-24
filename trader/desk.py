@@ -651,8 +651,10 @@ def create_app(journal: Optional[Journal] = None, background: bool = True,
             if blocker:
                 hub.system_event(f"News bot not started: {blocker}", level="warning")
             else:
-                await run_in_threadpool(proc.start)
-                hub.system_event("News bot started by the desk (DESK_START_NEWSBOT); it restarts itself if it stops")
+                started = await run_in_threadpool(proc.start)
+                if started["running"]:  # a failed launch reports itself and is retried
+                    hub.system_event("News bot started by the desk (DESK_START_NEWSBOT); "
+                                     "it restarts itself if it stops")
         if settings.autopilot_mode != "off":
             run = autotrader.RunConfig(list(settings.autopilot_symbols), settings.autopilot_interval_seconds,
                                        settings.autopilot_mode, settings.autopilot_portfolio)
@@ -832,8 +834,9 @@ def create_app(journal: Optional[Journal] = None, background: bool = True,
             blocker = newsbot_start_blocker()
             if blocker:
                 raise HTTPException(400, f"Cannot start the news bot: {blocker}")
-            await run_in_threadpool(proc.start)
-            hub.system_event("News bot started from the desk")
+            started = await run_in_threadpool(proc.start)
+            if started["running"]:
+                hub.system_event("News bot started from the desk")
         else:
             await run_in_threadpool(proc.stop)
             hub.system_event("News bot stopped from the desk")

@@ -103,3 +103,32 @@ def test_setup_error_is_reported_not_retried(tmp_path):
     assert changes[-1]["error"] == status["error"]
     sup.start()  # starting again by hand clears the error and retries
     assert len(procs) == 2 and sup.status()["error"] is None
+
+
+def test_a_failed_launch_is_reported_and_retried(tmp_path):
+    sup, procs, changes, clock = make(tmp_path)
+    working = sup.popen
+
+    def failing(command, **kwargs):
+        raise OSError("Too many open files")
+
+    sup.popen = failing
+    status = sup.start()
+    assert not status["running"] and "Too many open files" in status["error"] and status["restart_at"]
+    assert changes[-1]["error"] == status["error"]
+    sup.popen = working
+    clock.value = sup._retry_at
+    sup.check()
+    assert sup.running and sup.status()["error"] is None
+
+
+def test_stop_after_a_failed_launch_cancels_the_retry(tmp_path):
+    sup, procs, changes, clock = make(tmp_path)
+    working = sup.popen
+    sup.popen = lambda command, **kwargs: (_ for _ in ()).throw(OSError("no"))
+    sup.start()
+    sup.popen = working
+    status = sup.stop()
+    clock.value += timedelta(hours=1)
+    sup.check()
+    assert procs == [] and status["error"] is None and not status["managed"]

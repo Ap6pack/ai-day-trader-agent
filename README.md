@@ -175,7 +175,7 @@ After the close, `trader.autopilot` starts Claude Code unattended (`claude -p`, 
 ## Real money (Alpaca live)
 
 > **Not ready for unattended real money.** Two independent reviews found defects that
-> are not yet fixed, including agents that can place orders after being switched off,
+> are not yet fixed, including
 > flattening that can double-sell or strand a working entry, a daily order cap that
 > concurrent agents can exceed, and a dashboard that, with no token set, a page on
 > another origin can read and drive. Each is reproduced by a test in

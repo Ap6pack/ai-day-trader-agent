@@ -31,14 +31,6 @@ def _pilot(journal, portfolios, broker, analyze):
 # --- A1: the autopilot must not trade after it is switched OFF --------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="FINDING-A1: stop() cancels the asyncio task, but run_cycle is running in "
-           "an asyncio.to_thread worker that cancellation cannot reach. The worker "
-           "finishes the cycle and keeps submitting orders after status() reports "
-           "running=False. Remove this marker when act() checks for cancellation "
-           "immediately before submitting.",
-)
 def test_a1_no_order_is_placed_after_stop(journal, portfolios):
     broker = FakeBroker(mode="paper")
     entered, release = threading.Event(), threading.Event()
@@ -78,13 +70,6 @@ def test_a1_no_order_is_placed_after_stop(journal, portfolios):
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="FINDING-A1b: start() awaits stop() before assigning self._task, so two "
-           "concurrent starts leave one _loop task orphaned - still trading, no "
-           "longer referenced, so no later stop() can cancel it. Remove when start() "
-           "serialises its lifecycle.",
-)
 def test_a1b_concurrent_starts_leave_no_orphan_task(journal, portfolios):
     """After stop(), no autopilot loop may still be alive.
 
@@ -433,3 +418,76 @@ def test_live_sells_are_never_blocked_by_the_buy_limits(monkeypatch):
     monkeypatch.setenv("ALPACA_LIVE_TRADING", "true")
     monkeypatch.setenv("ALPACA_LIVE_MAX_ORDERS_PER_DAY", "0")
     alpaca.check_live_buy({"symbol": "NVDA", "qty": "999", "side": "sell"})
+
+
+def test_a1_stop_waits_for_an_order_already_being_sent(journal, portfolios):
+    """OFF pressed while the broker is answering: stop() returns only once that order is
+    journaled, and the rest of the cycle is dropped."""
+    sending, answer = threading.Event(), threading.Event()
+
+    class SlowBroker(FakeBroker):
+        def submit_order(self, payload):
+            sending.set()
+            answer.wait(timeout=30)
+            return super().submit_order(payload)
+
+    broker = SlowBroker(mode="paper")
+    pilot = _pilot(journal, portfolios, broker,
+                   lambda symbol, *a, **k: decision(symbol=symbol))
+
+    async def drive():
+        await pilot.start(RunConfig(["AAA", "BBB"], 60, "paper", "default"))
+        assert await asyncio.to_thread(sending.wait, 5)
+        stopping = asyncio.create_task(pilot.stop())
+        await asyncio.sleep(0.1)
+        returned_early = stopping.done()
+        answer.set()
+        status = await stopping
+        return returned_early, status
+
+    returned_early, status = asyncio.run(drive())
+    assert not returned_early and status["running"] is False
+    assert [o["symbol"] for o in broker.orders] == ["AAA"]
+    assert status["trades_today"] == 1
+
+
+def test_a1_off_during_the_limit_checks_blocks_the_order(journal, portfolios):
+    off = threading.Event()
+
+    class Broker(FakeBroker):
+        def market_clock(self):
+            off.set()          # switched off while the limits are being checked
+            return super().market_clock()
+
+    broker = Broker(mode="paper")
+    pilot = _pilot(journal, portfolios, broker, lambda *a, **k: decision())
+    result = pilot.act(decision(), RunConfig(["NVDA"], 60, "paper"), off)
+    assert result["reason"] == "autopilot switched off" and broker.orders == []
+
+
+def test_a1_an_old_run_stays_off_after_a_restart(journal, portfolios):
+    """Restarting must not switch the previous run's worker back on."""
+    broker = FakeBroker(mode="paper")
+    entered, release = threading.Event(), threading.Event()
+
+    def analyze(symbol, *args, **kwargs):
+        if symbol == "OLD":
+            entered.set()
+            release.wait(timeout=30)
+            return decision(symbol=symbol)
+        return decision(symbol=symbol, rec="HOLD", qty=0)
+
+    pilot = _pilot(journal, portfolios, broker, analyze)
+
+    async def drive():
+        await pilot.start(RunConfig(["OLD"], 60, "paper", "default"))
+        assert await asyncio.to_thread(entered.wait, 5)
+        await pilot.start(RunConfig(["NEW"], 60, "paper", "default"))
+        release.set()
+        placed = await asyncio.to_thread(broker.submitted.wait, 0.5)
+        running = pilot.running
+        await pilot.stop()
+        return placed, running
+
+    placed, running = asyncio.run(drive())
+    assert running and not placed

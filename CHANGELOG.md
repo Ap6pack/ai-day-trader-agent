@@ -21,6 +21,13 @@ All notable changes to this project will be documented in this file.
   uvicorn 0.58.0, requests 2.34.2, pytest 9.2.0, httpx 0.29.0.
 
 ### Fixed
+- Switching the autopilot off stops its orders at once. A cycle already running used to
+  finish and keep trading; now only an order already being sent completes, and STOP waits
+  for it.
+- Starting the autopilot or the news bot twice at the same moment no longer leaves a second
+  copy running that STOP cannot reach.
+- If launching the news bot fails, the desk shows why and tries again, instead of giving up
+  silently.
 - The pre-close flatten counted a position as closed even when Alpaca refused to close it
   (a 207 response with a per-position error), leaving it open overnight without a stop. It
   now reports the refusal and retries. On live, one refused symbol no longer stops the rest.
