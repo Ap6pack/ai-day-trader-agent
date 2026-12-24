@@ -38,8 +38,8 @@ LIVE_HOST = "api.alpaca.markets"
 DEFAULT_TRADING_URL = f"https://{PAPER_HOST}"
 LIVE_TRADING_URL = f"https://{LIVE_HOST}"
 MARKET_TZ = ZoneInfo("America/New_York")
-OPEN_ORDER_STATUSES = ("new", "accepted", "pending_new", "partially_filled", "held", "accepted_for_bidding",
-                       "pending_review", "pending_replace", "stopped", "suspended")
+# Statuses in which an order can no longer fill today.
+FINISHED_ORDER_STATUSES = ("filled", "canceled", "expired", "rejected", "replaced", "done_for_day", "calculated")
 DEFAULT_DATA_FEED = "iex"
 TIMEOUT_SECONDS = 10
 CLIENT_ORDER_ID_NAMESPACE = uuid.UUID("5b0f3a3e-2f6c-4a4e-9a51-6f1f3e2b7c10")
@@ -285,23 +285,35 @@ def close_all_positions() -> List[Dict[str, Any]]:
 # --- positions an agent opened today (live-safe exits) ----------------------------------
 
 
+def _is_working(order: Dict[str, Any]) -> bool:
+    """Whether the order may still fill. A cancel is only a request: an order can sit in
+    pending_cancel and fill anyway, so anything not known to be finished counts."""
+    return order.get("status") not in FINISHED_ORDER_STATUSES
+
+
+def _agent_orders(prefix: str, now: Optional[datetime] = None) -> Dict[str, List[Dict[str, Any]]]:
+    """Today's orders whose client_order_id starts with prefix, by symbol, with their legs."""
+    found: Dict[str, List[Dict[str, Any]]] = {}
+    for o in orders(limit=500, status="all", after=market_day_start(now), nested=True):
+        if str(o.get("client_order_id") or "").startswith(prefix):
+            found.setdefault(o["symbol"], []).append(o)
+    return found
+
+
+def _tally(agent_orders: List[Dict[str, Any]]) -> Dict[str, Any]:
+    entry: Dict[str, Any] = {"qty": 0.0, "open_order_ids": []}
+    for o in agent_orders:
+        entry["qty"] += (1 if o.get("side") == "buy" else -1) * float(o.get("filled_qty") or 0)
+        entry["qty"] -= sum(float(leg.get("filled_qty") or 0) for leg in o.get("legs") or [])
+        entry["open_order_ids"] += [x["id"] for x in [o, *(o.get("legs") or [])] if _is_working(x)]
+    return entry
+
+
 def owned_positions(prefix: str, now: Optional[datetime] = None) -> Dict[str, Dict[str, Any]]:
     """Shares still held from today's orders whose client_order_id starts with prefix
-    ("newsbot-", "autopilot-"), with their open exit orders. Your own holdings of the
-    same symbol are not counted."""
-    owned: Dict[str, Dict[str, Any]] = {}
-    for o in orders(limit=500, status="all", after=market_day_start(now), nested=True):
-        if not str(o.get("client_order_id") or "").startswith(prefix):
-            continue
-        entry = owned.setdefault(o["symbol"], {"qty": 0.0, "open_order_ids": []})
-        sign = 1 if o.get("side") == "buy" else -1
-        entry["qty"] += sign * float(o.get("filled_qty") or 0)
-        if o.get("side") == "sell" and o.get("status") in OPEN_ORDER_STATUSES:
-            entry["open_order_ids"].append(o["id"])
-        for leg in o.get("legs") or []:
-            entry["qty"] -= float(leg.get("filled_qty") or 0)
-            if leg.get("status") in OPEN_ORDER_STATUSES:
-                entry["open_order_ids"].append(leg["id"])
+    ("newsbot-", "autopilot-"), with all their open orders: exits, and entries that may
+    still fill. Your own holdings of the same symbol are not counted."""
+    owned = {symbol: _tally(found) for symbol, found in _agent_orders(prefix, now).items()}
     return {sym: e for sym, e in owned.items() if e["qty"] > 1e-9 or e["open_order_ids"]}
 
 
@@ -309,32 +321,84 @@ def owned_qty(prefix: str, symbol: str) -> float:
     return max(0.0, owned_positions(prefix).get(symbol.upper(), {}).get("qty", 0.0))
 
 
+def _held_qty(symbol: str) -> float:
+    """Shares of the symbol in the whole account (0 when none, negative when short)."""
+    return next((float(p.get("qty") or 0) for p in positions() if p.get("symbol") == symbol), 0.0)
+
+
+def _close_order_id(prefix: str, symbol: str, agent_orders: List[Dict[str, Any]]) -> str:
+    """The same id for the same state of the agent's orders, a new one once that changes.
+
+    Alpaca accepts an id once. So a retry after a lost answer, or a second process closing
+    at the same time (the cron backup), cannot sell the same shares again."""
+    state = sorted((o["id"], str(o.get("filled_qty") or 0)) for parent in agent_orders
+                   for o in [parent, *(parent.get("legs") or [])])
+    return f"{prefix}flat-{uuid.uuid5(CLIENT_ORDER_ID_NAMESPACE, f'{symbol}:{state}')}"[:48]
+
+
+def close_owned(prefix: str, symbol: str, wait_seconds: float = 5.0) -> Optional[Dict[str, Any]]:
+    """Cancel the agent's open orders in a symbol, then sell what it still holds at market.
+
+    Sells only once every one of those orders has finished, on the quantity left after
+    their last fills, and never more than the account holds. Returns the closing order, or
+    None if there was nothing left to sell. Raises FlattenError if it could not finish in
+    time; calling it again is safe."""
+    symbol = symbol.upper()
+    flat_prefix = f"{prefix}flat-"
+    deadline = time.monotonic() + wait_seconds
+    canceled: set = set()
+    sent_id = problem = None
+    last_look = False  # after the deadline, one more read: did the last request go through?
+    while True:
+        try:
+            mine = _agent_orders(prefix).get(symbol, [])
+            closing = [o for o in mine if str(o["client_order_id"]).startswith(flat_prefix)]
+            sent = next((o for o in closing if o["client_order_id"] == sent_id), None)
+            if sent and (_is_working(sent) or sent.get("status") == "filled"):
+                return sent  # the answer was lost, but the order arrived
+            working = [x for o in mine if o not in closing
+                       for x in [o, *(o.get("legs") or [])] if _is_working(x)]
+            for order in working:
+                if order["id"] not in canceled:
+                    try:
+                        cancel_order(order["id"])
+                        canceled.add(order["id"])
+                    except requests.RequestException:
+                        pass  # it may just have filled: the next read shows
+            if working:
+                problem = f"{len(working)} open orders not canceled yet"
+            else:
+                pending = next((o for o in closing if _is_working(o)), None)
+                if pending:
+                    return pending  # already being sold
+                qty = math.floor(min(_tally(mine)["qty"], _held_qty(symbol)) + 1e-9)
+                if qty < 1:
+                    return None
+                payload = market_order_payload(symbol, "sell", qty)
+                sent_id = payload["client_order_id"] = _close_order_id(prefix, symbol, mine)
+                return submit_order(payload)
+        except requests.RequestException as exc:
+            problem = str(exc)
+        if last_look:
+            raise FlattenError(f"{symbol}: {problem}" + (
+                " (its stop or target may already be canceled: check the position)" if canceled else ""))
+        last_look = time.monotonic() > deadline
+        if not last_look:
+            time.sleep(0.5)
+
+
 def flatten_owned(prefix: str, wait_seconds: float = 5.0) -> List[Dict[str, Any]]:
-    """Cancel the agent's open exit orders, then sell what it still holds at market.
+    """close_owned for every symbol the agent holds or has open orders in today.
 
     One refused symbol does not stop the others; FlattenError is raised at the end."""
     results, failed = [], []
-    for symbol, entry in owned_positions(prefix).items():
-        for order_id in entry["open_order_ids"]:
-            try:
-                cancel_order(order_id)
-            except Exception:
-                pass  # already filled or canceled
-        qty = math.floor(entry["qty"] + 1e-9)
-        if qty < 1:
-            continue
-        deadline = time.monotonic() + wait_seconds
-        while True:  # shares held by the canceled legs are released asynchronously
-            payload = market_order_payload(symbol, "sell", qty)
-            payload["client_order_id"] = f"{prefix}flat-{uuid.uuid4()}"[:48]
-            try:
-                results.append(submit_order(payload))
-                break
-            except requests.HTTPError as exc:
-                if time.monotonic() > deadline:
-                    failed.append(f"{symbol}: {exc}")
-                    break
-                time.sleep(0.5)
+    for symbol in owned_positions(prefix):
+        try:
+            order = close_owned(prefix, symbol, wait_seconds)
+            if order is not None:
+                results.append(order)
+        except FlattenError as exc:
+            failed.append(str(exc))
     if failed:
         raise FlattenError(f"{len(failed)} positions not closed: " + "; ".join(failed))
     return results

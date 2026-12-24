@@ -175,8 +175,7 @@ After the close, `trader.autopilot` starts Claude Code unattended (`claude -p`, 
 ## Real money (Alpaca live)
 
 > **Not ready for unattended real money.** Two independent reviews found defects that
-> are not yet fixed, including flattening that can double-sell or strand a working entry,
-> and a daily order cap that concurrent agents can exceed. Each is reproduced by a test in
+> are not yet fixed, including a daily order cap that concurrent agents can exceed. Each is reproduced by a test in
 > [`tests/regressions/`](tests/regressions/) and listed with its severity in
 > [`FINDINGS.md`](tests/regressions/FINDINGS.md). The switches below work as described;
 > the problem is what happens around them.
@@ -210,19 +209,13 @@ no agent can skip them: `ALPACA_LIVE_MAX_ORDER_USD` (default $500 per order),
 (default $200; new buys stop for the day once the account is down that much). Sells
 are never blocked, so you can always get out.
 
-Your own holdings are *mostly* kept out of it, by design rather than by proof: on a
-live account the news bot and the autopilot sell and flatten only shares they bought
-that day, tracked by their order ids, and "close every position" is paper only.
-
-**That separation has a known hole.** Flattening reads the quantity it owns, tries to
-cancel its bracket exits, ignores a cancellation that fails, and then sells the
-quantity it read. If an exit fills in that window the position is already flat, and the
-market sell comes out of whatever else is in the account — reproduced taking 5 shares
-of a 100-share personal position, and opening a naked short on a margin account. A
-pending entry the bot never cancels can also still fill after it reports itself flat.
-Tracked as FINDING-B1 and FINDING-B2 in
-[`tests/regressions/FINDINGS.md`](tests/regressions/FINDINGS.md). Do not rely on the
-separation until those are closed.
+Your own holdings are kept out of it: on a live account the news bot and the autopilot
+sell and flatten only shares they bought that day, tracked by their order ids, and "close
+every position" is paper only. Before selling, they cancel their own open orders in that
+symbol, wait until each has finished, recount, and never sell more than the account holds.
+If that does not finish in time nothing is sold, the desk or log says so, and the
+pre-close flatten tries again. This is tested against a simulated broker, not yet against
+a real Alpaca account, so watch the first closes.
 
 Start small, watch the desk, and run `python -m trader.newsbot replay SYMBOL` on recent
 headlines first. Robinhood real-money trading is separate: it goes through Claude Code

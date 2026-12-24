@@ -116,15 +116,6 @@ def test_a1b_concurrent_starts_leave_no_orphan_task(journal, portfolios):
 # --- B: flattening must not double-sell or strand a working entry -----------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="FINDING-B1: flatten_owned reads owned_positions once, swallows cancel "
-           "failures with `except Exception: pass`, then sells the ORIGINAL quantity. "
-           "If a bracket exit fills between the read and the cancel, the position is "
-           "already flat and the market sell duplicates the exit - selling the "
-           "operator's own shares, or opening a short. Remove when flatten "
-           "recomputes the remaining quantity after reconciling cancellations.",
-)
 def test_b1_flatten_does_not_sell_an_already_exited_position(monkeypatch):
     """The stop-loss leg fills in the window between the read and the cancel."""
     state = {"leg_filled": False}
@@ -158,20 +149,13 @@ def test_b1_flatten_does_not_sell_an_already_exited_position(monkeypatch):
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="FINDING-B2: owned_positions only records an order id when side == 'sell', "
-           "so an unfilled BUY parent is never cancelled; a symbol with no fill and no "
-           "sell legs is dropped entirely by the qty/open-ids filter. flatten reports "
-           "success while a working entry can still fill. Remove when flatten cancels "
-           "pending entries first.",
-)
 def test_b2_flatten_cancels_a_working_buy_entry(monkeypatch):
     cancelled: list[str] = []
 
     def fake_request(method, url, **kwargs):
         if method == "GET" and "/v2/orders" in url:
-            return [{"id": "entry-1", "symbol": "NVDA", "side": "buy", "status": "new",
+            return [{"id": "entry-1", "symbol": "NVDA", "side": "buy",
+                     "status": "canceled" if cancelled else "new",
                      "filled_qty": "0", "client_order_id": "newsbot-xyz", "legs": []}]
         if method == "DELETE" and "/v2/orders/" in url:
             cancelled.append(url.rsplit("/", 1)[-1])
@@ -189,13 +173,6 @@ def test_b2_flatten_cancels_a_working_buy_entry(monkeypatch):
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="FINDING-B3: flatten_owned's retry loop builds a new client_order_id on "
-           "every attempt, so a 5xx returned AFTER the broker accepted the sell makes "
-           "the retry a second, distinct order. alpaca.client_order_id(key) already "
-           "exists for exactly this. Remove when the retry reuses one idempotency key.",
-)
 def test_b3_flatten_retry_reuses_one_idempotency_key(monkeypatch):
     sent: list[dict] = []
     calls = {"n": 0}
@@ -204,6 +181,8 @@ def test_b3_flatten_retry_reuses_one_idempotency_key(monkeypatch):
         if method == "GET" and "/v2/orders" in url:
             return [{"id": "p", "symbol": "NVDA", "side": "buy", "status": "filled",
                      "filled_qty": "5", "client_order_id": "newsbot-abc", "legs": []}]
+        if method == "GET" and url.endswith("/v2/positions"):
+            return [{"symbol": "NVDA", "qty": "5"}]
         if method == "POST" and url.endswith("/v2/orders"):
             sent.append(kwargs.get("json") or {})
             calls["n"] += 1
@@ -222,6 +201,147 @@ def test_b3_flatten_retry_reuses_one_idempotency_key(monkeypatch):
         f"retry used {len(set(ids))} different client_order_ids ({ids}); the broker "
         "cannot dedupe them, so an accepted-then-retried sell executes twice"
     )
+
+
+class FakeAlpaca:
+    """Alpaca's order book behind alpaca._request: cancels take effect after a delay, a
+    client_order_id is accepted once, and a sale changes the account's position."""
+
+    def __init__(self, held, *orders):
+        self.held, self.orders, self.sales = held, list(orders), []
+        self.on_cancel = lambda order: order.update(status="canceled")
+        self.on_post = lambda order: None
+        self.reads = 0
+
+    def find(self, order_id):
+        return next(x for o in self.orders for x in [o, *o.get("legs", [])] if x["id"] == order_id)
+
+    def __call__(self, method, url, **kwargs):
+        import copy
+
+        if method == "GET" and url.endswith("/v2/orders"):
+            self.reads += 1
+            return copy.deepcopy(self.orders)
+        if method == "GET" and url.endswith("/v2/positions"):
+            return [{"symbol": "NVDA", "qty": str(self.held)}] if self.held else []
+        if method == "DELETE":
+            return self.on_cancel(self.find(url.rsplit("/", 1)[-1]))
+        assert method == "POST"
+        payload = kwargs["json"]
+        if any(o["client_order_id"] == payload["client_order_id"] for o in self.orders):
+            raise alpaca.requests.HTTPError("422 client_order_id must be unique")
+        order = {**payload, "id": f"sale-{len(self.sales)}", "status": "filled", "filled_qty": payload["qty"]}
+        self.orders.append(order)
+        self.sales.append(int(payload["qty"]))
+        self.held -= int(payload["qty"])
+        self.on_post(order)
+        return order
+
+
+def _bracket(filled="5", status="filled", legs=("new", "held")):
+    return {"id": "entry", "symbol": "NVDA", "side": "buy", "status": status, "filled_qty": filled,
+            "client_order_id": "newsbot-abc",
+            "legs": [{"id": f"leg{i}", "symbol": "NVDA", "side": "sell", "status": s, "filled_qty": "0"}
+                     for i, s in enumerate(legs)]}
+
+
+@pytest.fixture
+def exchange(monkeypatch):
+    def install(held, *orders):
+        fake = FakeAlpaca(held, *orders)
+        monkeypatch.setattr(alpaca, "_request", fake)
+        monkeypatch.setattr(alpaca.time, "sleep", lambda s: None)
+        return fake
+    return install
+
+
+def test_b1_a_stop_that_fills_while_being_canceled_is_not_sold_again(exchange):
+    """The cancel is accepted, the leg sits in pending_cancel, then fills after all."""
+    fake = exchange(105, _bracket())          # 5 of the bot's, 100 of your own
+    fake.on_cancel = lambda order: order.update(status="pending_cancel")
+    sold_early = []
+
+    def read_then_fill(method, url, **kwargs):
+        if fake.reads == 3 and fake.held == 105:
+            sold_early.extend(fake.sales)
+            fake.find("leg1").update(status="filled", filled_qty="5")
+            fake.find("leg0").update(status="canceled")
+            fake.held = 100
+        return fake(method, url, **kwargs)
+
+    alpaca._request = read_then_fill
+    assert alpaca.close_owned("newsbot-", "NVDA") is None
+    assert sold_early == [] and fake.sales == [] and fake.held == 100
+
+
+def test_b1_orders_that_never_finish_canceling_are_reported_not_sold_over(exchange):
+    fake = exchange(105, _bracket())
+    fake.on_cancel = lambda order: order.update(status="pending_cancel")
+    with pytest.raises(alpaca.FlattenError, match="not canceled yet.*check the position"):
+        alpaca.flatten_owned("newsbot-", wait_seconds=0)
+    assert fake.sales == []
+
+
+def test_b1_never_sells_more_than_the_account_holds(exchange):
+    """You already sold the bot's shares by hand: selling them again would open a short."""
+    fake = exchange(0, _bracket(legs=("canceled", "canceled")))
+    assert alpaca.flatten_owned("newsbot-") == [] and fake.sales == []
+
+
+def test_b2_a_partly_filled_entry_is_canceled_and_its_shares_sold(exchange):
+    fake = exchange(103, _bracket(filled="2", status="partially_filled", legs=("held", "held")))
+
+    def one_more_share_fills(order):
+        order["status"] = "canceled"
+        if order["id"] == "entry":
+            order["filled_qty"] = "3"
+
+    fake.on_cancel = one_more_share_fills
+    alpaca.flatten_owned("newsbot-")
+    assert fake.sales == [3] and fake.held == 100
+
+
+def test_b3_a_sale_whose_answer_was_lost_is_not_repeated(exchange):
+    fake = exchange(105, _bracket(legs=("canceled", "canceled")))
+
+    def lose_the_answer(order):
+        raise alpaca.requests.ConnectionError("connection reset")
+
+    fake.on_post = lose_the_answer
+    [order] = alpaca.flatten_owned("newsbot-", wait_seconds=0)
+    assert order["qty"] == "5" and fake.sales == [5]
+    assert alpaca.flatten_owned("newsbot-") == [] and fake.held == 100
+
+
+def test_b3_two_processes_closing_at_once_sell_once(exchange, monkeypatch):
+    """The bot and its cron backup both flatten ten minutes before the close."""
+    fake = exchange(105, _bracket(legs=("canceled", "canceled")))
+    both_counted, lock = threading.Barrier(2), threading.Lock()
+    first_sale = threading.local()
+
+    def request(method, url, **kwargs):
+        if method == "POST" and not getattr(first_sale, "seen", False):
+            first_sale.seen = True
+            both_counted.wait(timeout=5)      # both have read 5 shares and are about to sell
+        with lock:
+            return fake(method, url, **kwargs)
+
+    monkeypatch.setattr(alpaca, "_request", request)
+    threads = [threading.Thread(target=alpaca.flatten_owned, args=("newsbot-",)) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=10)
+    assert fake.sales == [5] and fake.held == 100
+
+
+def test_b3_shares_bought_after_a_close_can_be_closed_too(exchange):
+    fake = exchange(105, _bracket(legs=("canceled", "canceled")))
+    alpaca.flatten_owned("newsbot-")
+    fake.orders.append({**_bracket(legs=()), "id": "entry2", "client_order_id": "newsbot-later"})
+    fake.held += 5
+    alpaca.flatten_owned("newsbot-")
+    assert fake.sales == [5, 5] and fake.held == 100
 
 
 # --- C: the account-wide live cap must actually bound the account -----------
