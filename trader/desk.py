@@ -417,7 +417,6 @@ def account_snapshot() -> Dict[str, Any]:
             "day_pl_pct": ((equity - last_equity) / last_equity * 100) if equity is not None and last_equity else None,
             "cash": _f(acct.get("cash")),
             "buying_power": _f(acct.get("buying_power")),
-            "daytrade_count": acct.get("daytrade_count"),
         },
         "positions": [{
             "symbol": p.get("symbol"), "qty": _f(p.get("qty")), "side": p.get("side"),

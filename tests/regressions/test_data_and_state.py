@@ -11,7 +11,7 @@ import threading
 
 import pytest
 
-from trader import analysis, market_feed, newsbot
+from trader import alpaca, analysis, market_feed, newsbot
 from trader.autotrader import AutoTrader, Limits, RunConfig
 from trader.portfolios import PortfolioError
 from .conftest import NOW, FakeBroker, decision
@@ -97,42 +97,39 @@ def test_d1c_a_freshness_check_alone_cannot_detect_simulated_data(monkeypatch):
 # --- H2: a failed flatten must not be recorded as a success ----------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="FINDING-H2: Alpaca answers DELETE /v2/positions with HTTP 207 and a "
-           "per-symbol status. close_all_positions returns every element and "
-           "maybe_flatten reports len(closed) as 'closed N positions', then sets "
-           "_flattened_for, permanently suppressing retries for the session. A "
-           "position stays open overnight with its day-order bracket legs cancelled. "
-           "Remove when per-element status is inspected and failures are retried.",
-)
-def test_h2_a_partially_failed_flatten_is_not_counted_as_closed(journal):
-    class PartialFailBroker(FakeBroker):
-        def close_all_positions(self):
-            self.flatten_calls += 1
-            return [{"symbol": "AAPL", "status": 200},
-                    {"symbol": "TSLA", "status": 500},
-                    {"symbol": "NVDA", "status": 403}]
-
+def test_h2_a_partially_failed_flatten_is_not_counted_as_closed(journal, monkeypatch):
+    """Drives the real alpaca.close_all_positions: Alpaca answers DELETE /v2/positions
+    with HTTP 207 and one status per symbol, and a refusal must not end the retries."""
     from datetime import datetime, timezone
+
+    answers = [
+        [{"symbol": "AAPL", "status": 200}, {"symbol": "TSLA", "status": 500},
+         {"symbol": "NVDA", "status": 403}],
+        [{"symbol": "TSLA", "status": 200}, {"symbol": "NVDA", "status": 200}],
+    ]
+    calls = []
+
+    def fake_request(method, url, **kwargs):
+        calls.append(method)
+        return answers[len(calls) - 1]
+
+    monkeypatch.setattr(alpaca, "_request", fake_request)
+
+    class RealFlattenBroker(FakeBroker):
+        def close_all_positions(self):
+            return alpaca.close_all_positions()
 
     # 19:52Z is 15:52 ET: eight minutes before the 16:00 close, so the flatten
     # window (NEWSBOT_FLATTEN_MINUTES, default 10) is open.
     pre_close = datetime(2026, 9, 28, 19, 52, tzinfo=timezone.utc)
-    broker = PartialFailBroker(mode="paper")
     settings = newsbot.load_settings({"NEWSBOT_EXECUTION": "paper"})
-    bot = newsbot.NewsBot(settings, journal=journal, broker=broker,
+    bot = newsbot.NewsBot(settings, journal=journal, broker=RealFlattenBroker(mode="paper"),
                           judge=lambda s, a: None, now=lambda: pre_close)
 
-    first = bot.maybe_flatten()
-    assert first is not None, "the flatten window never opened; the test proves nothing"
-    assert first is not None and first["closed"] == 1, (
-        f"reported {first['closed'] if first else None} positions closed; only AAPL "
-        "actually closed (TSLA 500, NVDA 403)"
-    )
-
-    bot.maybe_flatten()
-    assert broker.flatten_calls >= 2, "the failed symbols were never retried"
+    with pytest.raises(alpaca.FlattenError, match="2 of 3 positions not closed"):
+        bot.maybe_flatten()
+    assert bot.maybe_flatten()["closed"] == 2, "the failed symbols were never retried"
+    assert calls == ["DELETE", "DELETE"]
 
 
 # --- portfolio ledger integrity --------------------------------------------

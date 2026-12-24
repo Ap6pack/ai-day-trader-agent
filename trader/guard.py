@@ -9,15 +9,18 @@ Rules for placing an order:
   * TRADER_MODE=review (the default) blocks every order. Claude reviews the
     order and journals the decision instead.
   * Options and crypto orders are blocked unless explicitly enabled.
+  * A place_* tool this guard does not know is blocked: Robinhood adds order
+    tools over time, and a new one must not slip past the limits.
   * The symbol must be in TRADER_ALLOWED_SYMBOLS when that list is set.
   * The order must be sizeable from its own fields: a limit/stop price with a
-    quantity, or a dollar_amount. Plain market orders by share count are
+    quantity, or a dollar_amount. An OCO order (place_advanced_order) is sized
+    at the higher of its two legs. Plain market orders by share count are
     blocked because their cost is unknown.
   * Buys may not exceed TRADER_MAX_ORDER_USD. Sells are not capped so an
     exit is never blocked by size.
   * At most TRADER_MAX_ORDERS_PER_DAY orders pass the guard per trading day.
-  * The same symbol and side must have been reviewed with review_equity_order
-    within TRADER_REVIEW_WINDOW_MINUTES.
+  * The same symbol and side must have been reviewed (review_equity_order or
+    review_advanced_order) within TRADER_REVIEW_WINDOW_MINUTES.
 
 Passing the guard does not approve the order: Claude Code's normal permission
 prompt still asks the user.
@@ -35,13 +38,14 @@ from typing import Any, Dict, Optional, Tuple
 from trader import config
 from trader.journal import Journal
 
-EQUITY_ORDER_TOOLS = {"place_equity_order"}
+EQUITY_ORDER_TOOLS = {"place_equity_order", "place_advanced_order"}
 OPTION_ORDER_TOOLS = {"place_option_order", "exercise_option"}
 CRYPTO_ORDER_TOOLS = {"place_crypto_order"}
 ORDER_TOOLS = EQUITY_ORDER_TOOLS | OPTION_ORDER_TOOLS | CRYPTO_ORDER_TOOLS
 # Reviews are journaled for every asset class so the record is complete. Only
 # equity orders *require* a matching review (see evaluate_order).
-REVIEW_TOOLS = {"review_equity_order", "review_option_order", "preview_crypto_order"}
+REVIEW_TOOLS = {"review_equity_order", "review_advanced_order", "review_option_order",
+                "preview_crypto_order"}
 # Orders priced per share/unit, so notional is quantity x price.
 SIZEABLE_ORDER_TOOLS = EQUITY_ORDER_TOOLS | {"place_option_order", "place_crypto_order"}
 # A US equity option contract is 100 shares: a $3.00 premium is $300 of exposure.
@@ -70,6 +74,10 @@ def tool_suffix(tool_name: str) -> str:
     return tool_name.rsplit("__", 1)[-1]
 
 
+def is_order_tool(tool: str) -> bool:
+    return tool in ORDER_TOOLS or tool.startswith("place_")
+
+
 def _number(value: Any) -> Optional[float]:
     if value in (None, ""):
         return None
@@ -95,7 +103,11 @@ def order_notional(tool_input: Dict[str, Any], multiplier: float = 1) -> Optiona
     # the cap.
     prices = [p for p in (_number(tool_input.get("limit_price")),
                           _number(tool_input.get("stop_price"))) if p is not None and p > 0]
-    if quantity is not None and quantity > 0 and prices:
+    if not prices:
+        # OCO: only one leg can fill, so the higher price is the most it can be worth.
+        legs = [_number(tool_input.get(k)) for k in ("take_profit_limit_price", "stop_loss_stop_price")]
+        prices = [max((leg for leg in legs if leg is not None and leg > 0), default=0.0)]
+    if quantity is not None and quantity > 0 and prices[0] > 0:
         return quantity * prices[0] * multiplier
     return None
 
@@ -113,6 +125,8 @@ def evaluate_order(
             "Use review_equity_order to check the order, then record the decision with "
             "`python -m trader.journal decide ...`."
         ))
+    if tool not in ORDER_TOOLS:
+        return Verdict(False, f"{tool} is an order tool this guard does not know, so it is blocked.")
     if tool in OPTION_ORDER_TOOLS and not limits.allow_options:
         return Verdict(False, "Options orders are disabled (set TRADER_ALLOW_OPTIONS=true to enable).")
     if tool in CRYPTO_ORDER_TOOLS and not limits.allow_crypto:
@@ -196,7 +210,7 @@ def handle(event: Dict[str, Any], journal: Optional[Journal] = None,
     tool_input = event.get("tool_input") or {}
 
     if hook_event == "PostToolUse":
-        if tool in REVIEW_TOOLS or tool in ORDER_TOOLS:
+        if tool in REVIEW_TOOLS or is_order_tool(tool):
             journal = journal or Journal()
             journal.log_event(
                 "review" if tool in REVIEW_TOOLS else "order_submitted",
@@ -212,7 +226,7 @@ def handle(event: Dict[str, Any], journal: Optional[Journal] = None,
             )
         return None, 0
 
-    if hook_event != "PreToolUse" or tool not in ORDER_TOOLS:
+    if hook_event != "PreToolUse" or not is_order_tool(tool):
         return None, 0
 
     try:

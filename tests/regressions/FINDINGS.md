@@ -43,7 +43,6 @@ python -m pytest tests/regressions/ --runxfail -q    # see every real failure me
 | F1b | No `Host` validation anywhere — DNS rebinding reaches every endpoint | `test_f1b_requests_for_a_foreign_host_are_refused` | high |
 | F1c | The bodyless cancel route is a CORS simple request; chained with F1a it strips a live stop-loss with no rebinding | `test_f1c_bodyless_cross_origin_cancel_is_refused` | high |
 | H1 | The `pending` CLI's midnight cutoff excludes the session the 16:20 ET scoring run exists to score | `test_h1_the_pending_command_lists_same_day_decisions_after_the_close` | low |
-| H2 | A 207 multi-status flatten counts failures as closed, then suppresses retries for the session | `test_h2_a_partially_failed_flatten_is_not_counted_as_closed` | medium |
 | I1 | `fuse()`'s `elif confirming:` makes the conflict penalty unreachable whenever anything agrees | `test_i1_a_conflicting_signal_never_raises_confidence` | high |
 | P1 | `Portfolios.record_fill` reads before the write lock — concurrent fills overspend the cash balance | `test_p1_concurrent_fills_cannot_overspend_the_cash_balance` | high |
 
@@ -51,6 +50,7 @@ python -m pytest tests/regressions/ --runxfail -q    # see every real failure me
 
 | ID | Defect | Fix | Test |
 |---|---|---|---|
+| H2 | A 207 multi-status flatten counted refused positions as closed, then suppressed retries for the session | `da3ce1d` | `test_h2_a_partially_failed_flatten_is_not_counted_as_closed` |
 | T1 | Suite red: a hard-coded fixture date aged past the 24h judge window | `ca32922` | `tests/test_desk.py::test_judge_headline_age_is_measured_against_an_injected_clock` |
 | S1 | `market_clock()` shipped the API key and secret to any configured host | `df4866a` | `tests/test_alpaca.py::test_market_clock_never_sends_credentials_to_an_unapproved_host` |
 | N1 | `nan`/`inf` limits parsed fine and then never enforced | `8d282a7` | `tests/test_config_numbers.py` |

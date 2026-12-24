@@ -816,7 +816,7 @@
 
     const orders = snap.orders || [];
     $('orders-body').innerHTML = orders.length ? orders.map((o) => {
-      const open = ['new', 'accepted', 'pending_new', 'partially_filled', 'held'].includes(o.status);
+      const open = ['new', 'accepted', 'pending_new', 'partially_filled', 'held', 'pending_review', 'suspended'].includes(o.status);
       return `<tr>
         <td class="muted">${o.submitted_at ? etTime(o.submitted_at) : '—'}</td>
         <td style="color:var(--amber);font-weight:700">${esc(o.symbol)}</td>

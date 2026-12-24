@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import json
 import pytest
+import requests
 
 from trader import alpaca
 
@@ -11,7 +13,7 @@ def no_http(monkeypatch):
 
     def fake_request(method, url, **kwargs):
         calls.append((method, url, kwargs))
-        return {"id": "o1"}
+        return [] if method == "DELETE" else {"id": "o1"}
 
     monkeypatch.setattr(alpaca, "_request", fake_request)
     return calls
@@ -242,3 +244,49 @@ def test_flatten_owned_cancels_legs_then_sells_only_the_agents_shares(live, monk
     assert deletes == ["https://api.alpaca.markets/v2/orders/tp1"]
     assert kwargs["json"]["side"] == "sell" and kwargs["json"]["qty"] == "5"
     assert kwargs["json"]["client_order_id"].startswith("newsbot-flat-")
+
+
+# --- Alpaca error details and partial closes ----------------------------------------------
+
+
+def http_response(status, body, headers=None):
+    resp = requests.Response()
+    resp.status_code = status
+    resp._content = json.dumps(body).encode()
+    resp.headers.update(headers or {})
+    return resp
+
+
+def test_api_errors_carry_alpacas_reason(monkeypatch):
+    monkeypatch.setattr(alpaca.requests, "request", lambda *a, **k: http_response(
+        403, {"code": 40310000, "message": "potential wash trade detected"}, {"X-Request-ID": "r1"}))
+    with pytest.raises(requests.HTTPError) as err:
+        alpaca._request("POST", "https://paper-api.alpaca.markets/v2/orders")
+    assert str(err.value) == "Alpaca HTTP 403: potential wash trade detected (code 40310000) [request r1]"
+    assert err.value.response.status_code == 403
+
+
+def test_close_all_raises_when_one_position_is_refused(monkeypatch):
+    monkeypatch.delenv("ALPACA_TRADING_BASE_URL", raising=False)
+    monkeypatch.setattr(alpaca, "_request", lambda *a, **k: [
+        {"symbol": "NVDA", "status": 200, "body": {"id": "o1"}},
+        {"symbol": "AMD", "status": 403, "body": {"code": 40310000, "message": "insufficient qty available"}}])
+    with pytest.raises(alpaca.FlattenError, match="1 of 2 positions not closed: AMD: insufficient qty"):
+        alpaca.close_all_positions()
+
+
+def test_flatten_owned_continues_past_a_refused_symbol(live, monkeypatch):
+    sold = []
+
+    def submit(payload):
+        if payload["symbol"] == "AMD":
+            raise requests.HTTPError("held")
+        sold.append(payload["symbol"])
+        return {}
+
+    monkeypatch.setattr(alpaca, "owned_positions", lambda prefix: {
+        s: {"qty": 2.0, "open_order_ids": []} for s in ("AMD", "NVDA")})
+    monkeypatch.setattr(alpaca, "submit_order", submit)
+    with pytest.raises(alpaca.FlattenError, match="AMD"):
+        alpaca.flatten_owned("newsbot-", wait_seconds=-1)
+    assert sold == ["NVDA"]

@@ -311,7 +311,7 @@ class NewsBot:
         }
         if judgment:
             record.update({k: judgment.get(k) for k in (
-                "relevance", "materiality", "p_bullish", "p_bearish", "event_type", "direction")})
+                "relevance", "materiality", "p_bullish", "p_bearish", "event_type", "direction", "model")})
 
         if signal.action == "none":
             return self._log(SIGNAL_EVENT, symbol, record, received_at)
@@ -626,7 +626,7 @@ def replay(symbol: str, hours: float, settings: Settings) -> int:
             "headline": article.get("title"),
             "tagged": article.get("symbols"),
             **asdict(signal),
-            **({k: judgment.get(k) for k in ("relevance", "materiality", "p_bullish", "p_bearish", "event_type")}
+            **({k: judgment.get(k) for k in ("relevance", "materiality", "p_bullish", "p_bearish", "event_type", "model")}
                if judgment else {}),
         }))
     return 0
@@ -648,6 +648,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     rp = sub.add_parser("replay", help="Apply the rules to recent headlines; never trades or journals")
     rp.add_argument("symbol")
     rp.add_argument("--hours", type=float, default=24)
+    rp.add_argument("--model", help="Jev model for this replay, to compare versions (default: TYPESAFE_MODEL)")
     sub.add_parser("flatten", help="Paper: close all positions. Live: close only the bot's own shares")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s",
@@ -657,9 +658,11 @@ def main(argv: Optional[List[str]] = None) -> int:
             return flatten()
         settings = load_settings()
         if args.command == "replay":
+            if args.model:
+                os.environ["TYPESAFE_MODEL"] = args.model
             return replay(args.symbol, args.hours, settings)
         return run(settings)
-    except (alpaca.NotPaperError, ValueError) as exc:
+    except (alpaca.NotPaperError, alpaca.FlattenError, ValueError) as exc:
         print(str(exc), file=sys.stderr)
         return 2
 

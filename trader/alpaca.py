@@ -38,7 +38,8 @@ LIVE_HOST = "api.alpaca.markets"
 DEFAULT_TRADING_URL = f"https://{PAPER_HOST}"
 LIVE_TRADING_URL = f"https://{LIVE_HOST}"
 MARKET_TZ = ZoneInfo("America/New_York")
-OPEN_ORDER_STATUSES = ("new", "accepted", "pending_new", "partially_filled", "held", "accepted_for_bidding")
+OPEN_ORDER_STATUSES = ("new", "accepted", "pending_new", "partially_filled", "held", "accepted_for_bidding",
+                       "pending_review", "pending_replace", "stopped", "suspended")
 DEFAULT_DATA_FEED = "iex"
 TIMEOUT_SECONDS = 10
 CLIENT_ORDER_ID_NAMESPACE = uuid.UUID("5b0f3a3e-2f6c-4a4e-9a51-6f1f3e2b7c10")
@@ -54,6 +55,14 @@ NotPaperError = AccountError
 
 class LiveLimitError(RuntimeError):
     """A live buy was refused by the ALPACA_LIVE_* limits."""
+
+
+class AlpacaAPIError(requests.HTTPError):
+    """An Alpaca error response, with the reason Alpaca gave instead of only the HTTP status."""
+
+
+class FlattenError(RuntimeError):
+    """Some positions could not be closed; callers retry."""
 
 
 def trading_base_url() -> str:
@@ -172,8 +181,24 @@ def check_live_buy(payload: Dict[str, Any], limits: Optional[LiveLimits] = None,
 
 def _request(method: str, url: str, **kwargs: Any) -> Any:
     resp = requests.request(method, url, headers=alpaca_headers(), timeout=TIMEOUT_SECONDS, **kwargs)
-    resp.raise_for_status()
+    try:
+        resp.raise_for_status()
+    except requests.HTTPError as exc:
+        raise AlpacaAPIError(_error_message(resp), response=resp) from exc
     return resp.json() if resp.content else None
+
+
+def _error_message(resp: requests.Response) -> str:
+    try:
+        body = resp.json()
+    except ValueError:
+        body = None
+    reason = (body.get("message") if isinstance(body, dict) else None) or resp.reason or "no reason given"
+    code = body.get("code") if isinstance(body, dict) else None
+    # Alpaca support asks for the request id.
+    request_id = resp.headers.get("X-Request-ID")
+    return (f"Alpaca HTTP {resp.status_code}: {reason}" + (f" (code {code})" if code else "")
+            + (f" [request {request_id}]" if request_id else ""))
 
 
 def market_clock() -> Dict[str, Any]:
@@ -243,11 +268,18 @@ def submit_order(payload: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def close_all_positions() -> List[Dict[str, Any]]:
-    """Paper only: cancel open orders (including bracket legs) and close every position."""
+    """Paper only: cancel open orders (including bracket legs) and close every position.
+
+    Alpaca answers 207 with one result per position; raises FlattenError if any was refused."""
     if account_mode() != "paper":
         raise AccountError("close_all_positions is paper only; on a live account agents close "
                            "only the positions they opened (flatten_owned)")
-    return _request("DELETE", trading_base_url() + "/v2/positions", params={"cancel_orders": "true"}) or []
+    results = _request("DELETE", trading_base_url() + "/v2/positions", params={"cancel_orders": "true"}) or []
+    failed = [r for r in results if int(r.get("status") or 200) >= 400]
+    if failed:
+        raise FlattenError(f"{len(failed)} of {len(results)} positions not closed: " + "; ".join(
+            f"{r.get('symbol')}: {(r.get('body') or {}).get('message') or r.get('status')}" for r in failed))
+    return results
 
 
 # --- positions an agent opened today (live-safe exits) ----------------------------------
@@ -278,8 +310,10 @@ def owned_qty(prefix: str, symbol: str) -> float:
 
 
 def flatten_owned(prefix: str, wait_seconds: float = 5.0) -> List[Dict[str, Any]]:
-    """Cancel the agent's open exit orders, then sell what it still holds at market."""
-    results = []
+    """Cancel the agent's open exit orders, then sell what it still holds at market.
+
+    One refused symbol does not stop the others; FlattenError is raised at the end."""
+    results, failed = [], []
     for symbol, entry in owned_positions(prefix).items():
         for order_id in entry["open_order_ids"]:
             try:
@@ -296,10 +330,13 @@ def flatten_owned(prefix: str, wait_seconds: float = 5.0) -> List[Dict[str, Any]
             try:
                 results.append(submit_order(payload))
                 break
-            except requests.HTTPError:
+            except requests.HTTPError as exc:
                 if time.monotonic() > deadline:
-                    raise
+                    failed.append(f"{symbol}: {exc}")
+                    break
                 time.sleep(0.5)
+    if failed:
+        raise FlattenError(f"{len(failed)} positions not closed: " + "; ".join(failed))
     return results
 
 
