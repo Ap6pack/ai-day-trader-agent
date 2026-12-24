@@ -46,6 +46,10 @@ CREATE TABLE IF NOT EXISTS events (
     payload TEXT
 );
 CREATE INDEX IF NOT EXISTS events_kind_ts ON events (kind, ts);
+CREATE TABLE IF NOT EXISTS option_contracts (
+    option_id TEXT PRIMARY KEY,
+    symbol TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS decisions (
     id INTEGER PRIMARY KEY,
     ts TEXT NOT NULL,
@@ -121,6 +125,17 @@ class Journal:
                 ),
             )
             return int(cur.lastrowid)
+
+    def remember_contracts(self, symbols: Dict[str, str]) -> None:
+        """Record which stock each option contract id belongs to."""
+        with closing(self._connect()) as conn, conn:
+            conn.executemany("INSERT OR REPLACE INTO option_contracts VALUES (?, ?)",
+                             [(option_id, symbol.upper()) for option_id, symbol in symbols.items()])
+
+    def contract_symbol(self, option_id: str) -> Optional[str]:
+        with closing(self._connect()) as conn:
+            row = conn.execute("SELECT symbol FROM option_contracts WHERE option_id = ?", (option_id,)).fetchone()
+        return row[0] if row else None
 
     def orders_allowed_today(self, now: Optional[datetime] = None) -> int:
         """Orders the guard let through since midnight US/Eastern."""

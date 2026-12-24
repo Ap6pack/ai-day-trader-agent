@@ -131,13 +131,134 @@ OPTION_PLACE = "mcp__robinhood-trading__place_option_order"
 CRYPTO_PLACE = "mcp__robinhood-trading__place_crypto_order"
 
 
-def test_option_buy_respects_the_dollar_cap(journal):
-    """1000 contracts at $50 is $5,000,000 of exposure, not $50,000: a US
-    equity option contract is 100 shares."""
-    event = pre(order(quantity="1000", limit_price="50"), tool=OPTION_PLACE)
-    reason = run(event, journal, limits=OPTIONS_ON)
+OPTION_LOOKUP = "mcp__robinhood-trading__get_option_instruments"
+
+
+def leg(side="buy", effect="open", option_id="opt-1", **extra):
+    return {"option_id": option_id, "side": side, "position_effect": effect, **extra}
+
+
+def option(*legs, **overrides):
+    """place_option_order's payload, as in Robinhood's tool schema."""
+    return {"legs": list(legs) or [leg()], "quantity": "1", "type": "limit", "price": "2.00",
+            "time_in_force": "gfd", **overrides}
+
+
+def place_option(journal, payload, limits=OPTIONS_ON):
+    return run(pre(payload, tool=OPTION_PLACE), journal, limits=limits)
+
+
+def look_up(journal, wrap=lambda body: body, **symbols):
+    """get_option_instruments answered with these contracts."""
+    body = {"data": {"instruments": [{"id": k.replace("_", "-"), "chain_id": "c", "chain_symbol": v,
+                                      "strike_price": "250.0000", "type": "call"} for k, v in symbols.items()]},
+            "guide": "Present chain_symbol"}
+    guard.handle({**post({"chain_symbol": "AAPL"}, tool=OPTION_LOOKUP), "tool_response": wrap(body)},
+                 journal=journal, now=NOW)
+
+
+def test_option_buy_is_sized_per_contract_of_100_shares(journal):
+    assert place_option(journal, option()) is None
+    assert journal.events()[0]["notional"] == 200 and journal.events()[0]["side"] == "buy"
+    reason = place_option(journal, option(quantity="1000", price="50"))
     assert "exceeds TRADER_MAX_ORDER_USD" in reason
     assert "$5,000,000.00" in reason and "1000 contracts x 100 shares" in reason
+
+
+def test_option_type_defaults_to_limit(journal):
+    payload = option()
+    del payload["type"]
+    assert place_option(journal, payload) is None
+
+
+@pytest.mark.parametrize("legs, extra", [
+    ([leg("sell", "open")], {}),                                                    # naked call or put
+    ([leg("buy", "open"), leg("sell", "open", "opt-2")], {"direction": "debit"}),   # may be a risk reversal
+    ([leg("sell", "open"), leg("buy", "open", "opt-2")], {"direction": "credit"}),
+    ([leg("buy", "close"), leg("sell", "open", "opt-2")], {"direction": "credit"}),
+])
+def test_selling_options_to_open_is_blocked(journal, legs, extra):
+    """The premium is tiny next to what a short option can lose, so the cap cannot judge it."""
+    assert "Selling an option to open is blocked" in place_option(journal, option(*legs, price="0.01", **extra))
+
+
+def test_closing_an_option_is_never_capped_by_size(journal):
+    assert place_option(journal, option(leg("sell", "close"), quantity="10", price="9")) is None
+    assert journal.events()[0]["notional"] == 9000 and journal.events()[0]["side"] == "sell"
+    assert place_option(journal, option(leg("buy", "close"), quantity="10", price="9")) is None
+
+
+def test_option_orders_with_several_legs(journal):
+    both = [leg(), leg(option_id="opt-2")]
+    assert place_option(journal, option(*both, direction="debit")) is None         # a bought straddle
+    assert "exceeds" in place_option(journal, option(*both, direction="debit", price="5.01"))
+    assert "direction" in place_option(journal, option(*both))
+    assert "cannot be a credit" in place_option(journal, option(*both, direction="credit"))
+    roll = [leg("sell", "close"), leg(option_id="opt-2")]
+    assert "Close first, then open" in place_option(journal, option(*roll, direction="debit"))
+    spread = [leg("sell", "close"), leg("buy", "close", "opt-2")]
+    assert place_option(journal, option(*spread, direction="credit")) is None
+
+
+@pytest.mark.parametrize("change, reason", [
+    ({"type": "market", "price": None}, "Cannot size"),
+    ({"type": "market"}, "Cannot size"),                       # a price a market order would ignore
+    ({"type": "stop_market", "price": None, "stop_price": "2"}, "Cannot size"),
+    ({"price": "0"}, "Cannot size"),
+    ({"price": "nan"}, "Cannot size"),
+    ({"price": "-1"}, "Cannot size"),
+    ({"quantity": "0"}, "whole number"),
+    ({"quantity": "-5"}, "whole number"),
+    ({"quantity": "1.5"}, "whole number"),
+    ({"quantity": "inf"}, "whole number"),
+    ({"legs": None}, "no legs"),
+    ({"legs": []}, "no legs"),
+    ({"legs": "opt-1"}, "no legs"),
+    ({"legs": [{"option_id": "opt-1", "side": "buy"}]}, "position_effect"),
+    ({"legs": [{"side": "buy", "position_effect": "open"}]}, "option_id"),
+])
+def test_option_orders_the_guard_cannot_judge_are_blocked(journal, change, reason):
+    assert reason in place_option(journal, option(**change))
+    assert journal.events()[0]["kind"] == "order_blocked"
+
+
+def test_the_old_stock_style_option_payload_is_blocked(journal):
+    assert "no legs" in place_option(journal, order(quantity="1", limit_price="2"))
+
+
+def test_option_stop_exit_is_sized_at_its_stop(journal):
+    stop = option(leg("sell", "close"), type="stop_market", price=None, stop_price="1.50")
+    assert place_option(journal, stop) is None and journal.events()[0]["notional"] == 150
+
+
+def test_option_orders_count_toward_the_daily_limit(journal):
+    for _ in range(2):
+        assert place_option(journal, option()) is None
+    assert "Daily order limit" in place_option(journal, option())
+
+
+@pytest.mark.parametrize("wrap", [
+    lambda body: body,
+    lambda body: json.dumps(body),
+    lambda body: [{"type": "text", "text": json.dumps(body)}],
+    lambda body: {"content": [{"type": "text", "text": json.dumps(body)}]},
+])
+def test_option_allowlist_uses_the_looked_up_contract(journal, wrap):
+    limits = Limits(**{**OPTIONS_ON.__dict__, "allowed_symbols": frozenset({"AAPL"})})
+    assert "does not know which stock" in place_option(journal, option(), limits)
+    look_up(journal, wrap, opt_1="AAPL", opt_2="TSLA")
+    assert place_option(journal, option(), limits) is None
+    assert journal.events()[0]["symbol"] == "AAPL"
+    assert "TSLA is not in" in place_option(journal, option(leg(option_id="opt-2")), limits)
+    assert "TSLA is not in" in place_option(
+        journal, option(leg(), leg(option_id="opt-2"), direction="debit"), limits)
+    assert "does not know" in place_option(journal, option(leg(option_id="opt-3")), limits)
+
+
+def test_a_lookup_without_contracts_is_harmless(journal):
+    for response in (None, "", "not json", '"text"', {"data": {"instruments": []}}, [1, None]):
+        guard.handle({**post({}, tool=OPTION_LOOKUP), "tool_response": response}, journal=journal)
+    assert journal.events() == []
 
 
 def test_crypto_buy_respects_the_dollar_cap(journal):
@@ -146,34 +267,30 @@ def test_crypto_buy_respects_the_dollar_cap(journal):
     assert "exceeds TRADER_MAX_ORDER_USD" in reason and "$900,000.00" in reason
 
 
-@pytest.mark.parametrize("tool, limits", [(OPTION_PLACE, OPTIONS_ON), (CRYPTO_PLACE, CRYPTO_ON)])
+@pytest.mark.parametrize("tool, limits", [(CRYPTO_PLACE, CRYPTO_ON)])
 def test_non_equity_respects_the_symbol_allowlist(journal, tool, limits):
     limits = Limits(**{**limits.__dict__, "allowed_symbols": frozenset({"MSFT"})})
     reason = run(pre(order(quantity="1", limit_price="1"), tool=tool), journal, limits=limits)
     assert "not in TRADER_ALLOWED_SYMBOLS" in reason
 
 
-@pytest.mark.parametrize("tool, limits", [(OPTION_PLACE, OPTIONS_ON), (CRYPTO_PLACE, CRYPTO_ON)])
+@pytest.mark.parametrize("tool, limits", [(CRYPTO_PLACE, CRYPTO_ON)])
 def test_non_equity_market_orders_are_unsizeable_and_denied(journal, tool, limits):
     """Same rule as equity: no price in the payload means no cap can be applied."""
     event = pre({"symbol": "AAPL", "side": "buy", "type": "market", "quantity": "5"}, tool=tool)
     assert "Cannot size this order" in run(event, journal, limits=limits)
 
 
-@pytest.mark.parametrize("tool, limits", [(OPTION_PLACE, OPTIONS_ON), (CRYPTO_PLACE, CRYPTO_ON)])
+@pytest.mark.parametrize("tool, limits", [(CRYPTO_PLACE, CRYPTO_ON)])
 def test_non_equity_within_the_cap_is_allowed(journal, tool, limits):
-    qty, price = ("1", "2") if tool == OPTION_PLACE else ("1", "200")
-    event = pre(order(quantity=qty, limit_price=price), tool=tool)
+    event = pre(order(quantity="1", limit_price="200"), tool=tool)
     assert run(event, journal, limits=limits) is None  # no deny
 
 
-def test_exercise_still_honours_the_allowlist_and_the_daily_cap(journal):
-    """Exercise cannot be priced from the request, so it keeps the checks that
-    do not need a price rather than skipping all of them."""
-    limits = Limits(**{**OPTIONS_ON.__dict__, "allowed_symbols": frozenset({"MSFT"})})
-    tool = "mcp__robinhood-trading__exercise_option"
-    assert "not in TRADER_ALLOWED_SYMBOLS" in run(pre({"symbol": "AAPL"}, tool=tool), journal, limits=limits)
-    assert run(pre({"symbol": "MSFT"}, tool=tool), journal, limits=limits) is None
+def test_exercising_an_option_is_blocked(journal):
+    """It costs strike x 100 per contract, which the request does not show."""
+    event = pre({"option_id": "opt-1", "quantity": 1}, tool="mcp__robinhood-trading__exercise_option")
+    assert "Exercising an option is blocked" in run(event, journal, limits=OPTIONS_ON)
 
 
 def test_a_zero_limit_price_is_not_a_price(journal):
@@ -208,7 +325,8 @@ def test_option_review_and_placement_record_the_same_notional(journal):
     at $3 as $6 while the matching placement journalled $600 - a 100x
     disagreement between two records of one order.
     """
-    payload = {"symbol": "NVDA", "side": "buy", "quantity": "2", "limit_price": "3"}
+    look_up(journal, opt_1="NVDA")
+    payload = option(quantity="2", price="3")
     for tool in ("review_option_order", "place_option_order"):
         guard.handle(post(payload, tool=f"mcp__robinhood-trading__{tool}"), journal=journal)
 
@@ -216,6 +334,7 @@ def test_option_review_and_placement_record_the_same_notional(journal):
     assert notionals["review_option_order"] == notionals["place_option_order"] == 600.0, (
         f"review and placement disagree on the same order: {notionals}"
     )
+    assert {row["symbol"] for row in journal.events(5)} == {"NVDA"}
 
 
 def test_equity_review_is_not_given_a_contract_multiplier(journal):
@@ -251,6 +370,7 @@ def test_unknown_order_tools_are_blocked_even_with_everything_enabled(journal):
     limits = Limits(mode="live", allow_options=True, allow_crypto=True)
     reason = run(pre(order(), tool="mcp__Robinhood__place_futures_order"), journal, limits=limits)
     assert "does not know" in reason
+    assert "does not know" in run(pre(option(), tool="mcp__Robinhood__replace_option_order"), journal, limits=limits)
 
 
 def test_non_order_tools_are_ignored(journal):
