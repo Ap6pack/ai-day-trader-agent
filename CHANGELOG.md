@@ -32,6 +32,7 @@ All notable changes to this project will be documented in this file.
 - `daytrade_count` from the desk's account data: Alpaca removed it with the PDT rule.
 
 ### Added
+- GitHub Actions runs the tests on every pull request and push to `main`, on Python 3.11 and 3.13.
 - The agents run on their own: `python -m trader.desk` starts the news bot as a
   supervised process (`trader.supervisor`: restarted with backoff if it stops; setup
   errors reported, not retried; output in `data/newsbot.log`) and starts the autopilot
