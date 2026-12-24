@@ -25,6 +25,13 @@ All notable changes to this project will be documented in this file.
   uvicorn 0.58.0, requests 2.34.2, pytest 9.2.0, httpx 0.29.0.
 
 ### Fixed
+- A strategy that disagrees now lowers the confidence even when another one agrees. The
+  disagreement used to be ignored, so conflicted trades were sized too large and could pass
+  the autopilot's minimum confidence. Not comparable with confidences journaled before.
+- Two trades recorded at the same moment can no longer spend the same cash, or sell the
+  same shares, in a local portfolio.
+- `trader.journal pending` lists today's decisions from 16:00 ET, so the 16:20 scoring run
+  covers the day that just ended instead of leaving it for the next day.
 - Simulated prices can no longer lead to a broker order. With `DESK_DEMO_MODE=true` the
   autopilot refuses paper and live modes and the desk's ticket refuses Alpaca orders.
   Analysis results name their `price_source`, and the autopilot orders only on a real one.

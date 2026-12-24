@@ -172,16 +172,6 @@ def test_e2_a_failed_respawn_schedules_another_attempt(tmp_path):
 # --- I1: agreement must not erase a conflicting signal ---------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="FINDING-I1: fuse() uses `elif confirming:`, so the conflicting-signal "
-           "penalty branch is unreachable whenever any strategy agrees. A maximally "
-           "bearish news signal leaves confidence unchanged - it still goes UP by the "
-           "confirmation bonus. Asserts only the SIGN (a conflict must not raise "
-           "confidence), not a particular curve, because the position_size double "
-           "application of confidence is a separate open decision. Remove when "
-           "conflicts are applied additively alongside confirmations.",
-)
 def test_i1_a_conflicting_signal_never_raises_confidence():
     def sig(direction, strength):
         return {"signal": direction, "strength": strength, "reason": direction}
@@ -218,3 +208,20 @@ def test_conflict_penalty_does_apply_when_nothing_confirms():
     })
     assert fused["confirming"] == 0 and fused["conflicting"] == 1
     assert fused["confidence"] == pytest.approx(0.35)   # 0.5 - 0.15
+
+
+def test_i1_a_conflict_never_raises_confidence_at_any_strength():
+    """Over the whole range, clamps included, and whichever strategy disagrees."""
+    def sig(direction, strength):
+        return {"signal": direction, "strength": strength, "reason": direction}
+
+    steps = [i / 20 for i in range(21)]
+    for base in steps:
+        for agree in ("BUY", "HOLD"):
+            quiet = analysis.fuse({"dividend": sig("BUY", base), "technical": sig(agree, 0.5),
+                                   "sentiment": sig("HOLD", 0.0)})
+            for against in steps:
+                loud = analysis.fuse({"dividend": sig("BUY", base), "technical": sig(agree, 0.5),
+                                      "sentiment": sig("SELL", against)})
+                assert loud["confidence"] <= quiet["confidence"], (base, agree, against)
+                assert 0.2 <= loud["confidence"] <= 0.95

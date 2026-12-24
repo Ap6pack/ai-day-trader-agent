@@ -9,7 +9,7 @@ CLI (run from the project root):
     python -m trader.journal decide --symbol AAPL --action buy --price 201.5 \
         --confidence 0.6 --thesis "Earnings beat, holding above VWAP"
     python -m trader.journal list [--limit 20]
-    python -m trader.journal pending          # decisions from earlier days, not yet scored
+    python -m trader.journal pending          # not yet scored, trading day over (today's from 16:00 ET)
     python -m trader.journal outcome --id 7 --price 204.1   # close of the decision's day
     python -m trader.journal summary
 """
@@ -20,7 +20,7 @@ import argparse
 import json
 import sqlite3
 from contextlib import closing
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 from zoneinfo import ZoneInfo
@@ -28,6 +28,7 @@ from zoneinfo import ZoneInfo
 from trader import config
 
 MARKET_TZ = ZoneInfo("America/New_York")
+MARKET_CLOSE = time(16, 0)
 ACTIONS = ("buy", "sell", "pass")
 
 SCHEMA = """
@@ -63,6 +64,16 @@ CREATE TABLE IF NOT EXISTS decisions (
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def scoring_cutoff(now: datetime) -> datetime:
+    """Decisions made before this can be scored: their trading day's close has passed.
+
+    From 16:00 US/Eastern that includes today, so the after-close scoring run covers the
+    session that just ended. On early-close days today's decisions also wait until 16:00."""
+    local = now.astimezone(MARKET_TZ)
+    close = local.replace(hour=MARKET_CLOSE.hour, minute=MARKET_CLOSE.minute, second=0, microsecond=0)
+    return close if local >= close else local.replace(hour=0, minute=0, second=0, microsecond=0)
 
 
 def _iso(dt: datetime) -> str:
@@ -249,7 +260,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     ls.add_argument("--limit", type=int, default=20)
     ev = sub.add_parser("events", help="Show recent reviews and guard decisions")
     ev.add_argument("--limit", type=int, default=20)
-    sub.add_parser("pending", help="Unscored decisions made before today (US/Eastern)")
+    sub.add_parser("pending", help="Unscored decisions whose trading day is over (today's from 16:00 US/Eastern)")
     outcome = sub.add_parser("outcome", help="Record the closing price for a decision's day")
     outcome.add_argument("--id", required=True, type=int)
     outcome.add_argument("--price", required=True, type=float)
@@ -267,8 +278,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     elif args.command == "events":
         _print_rows(journal.events(args.limit))
     elif args.command == "pending":
-        today = _now().astimezone(MARKET_TZ).replace(hour=0, minute=0, second=0, microsecond=0)
-        _print_rows(journal.unscored_decisions(older_than=today))
+        _print_rows(journal.unscored_decisions(older_than=scoring_cutoff(_now())))
     elif args.command == "outcome":
         row = journal.decision(args.id)
         if row is None:
