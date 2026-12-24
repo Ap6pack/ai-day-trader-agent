@@ -1,13 +1,13 @@
 # Runtime: Jev news judgments and news sources.
 # The order guard, journal and sizing commands use only the standard library.
-requests==2.32.3
-typesafe-sdk==0.7.2
+requests==2.34.2
+typesafe-sdk==0.7.6
 # News bot stream (trader.newsbot)
-websockets==17.1
+websockets==17.4
 # Live trading desk (python -m trader.desk)
-fastapi==0.141.1
-uvicorn==0.54.0
+fastapi==0.168.4
+uvicorn==0.58.0
 
 # Tests
-pytest==9.0.2
-httpx==0.28.1
+pytest==9.2.0
+httpx==0.29.0

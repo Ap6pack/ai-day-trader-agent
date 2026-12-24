@@ -93,12 +93,18 @@ Starting rules. They are hypotheses for the journal to test, not proven edges:
 4. **Review mode:** stop here. Tell the user what would have been placed.
    **Live mode:** show the user the reviewed order and ask for confirmation. Then call
    `place_equity_order` with the same parameters and a fresh UUID `ref_id`. The guard
-   runs first; the user still approves the tool call. After a fill, offer to place the
-   protective stop as a separate `stop_market` or `stop_limit` sell, also reviewed first.
+   runs first; the user still approves the tool call. Ask for confirmation even when
+   Robinhood says the customer will approve the order in its app.
+   After a fill, offer to protect the position with one OCO sell (`place_advanced_order`:
+   take-profit limit plus stop-loss, whole shares, each at least 0.25% from the market), so
+   one exit cancels the other. Review it with `review_advanced_order`, and also call
+   `review_equity_order` for the same symbol and side: that is the review the guard's hook
+   records. A single `stop_market` or `stop_limit` sell is the alternative.
 
 ### 6. Score past decisions
 For each row from `python -m trader.journal pending`, get the closing price of that
-decision's trading day (`get_equity_historicals`, `interval="day"`) and record it:
+decision's trading day (`get_equity_historicals`, `interval="day"`, `end_time` the next
+calendar date, or that day's bar is left out) and record it:
 `python -m trader.journal outcome --id ID --price CLOSE`.
 `python -m trader.journal summary` reports hit rate and average signed return. Only
 suggest moving from review to live mode when the user asks, and show them the summary

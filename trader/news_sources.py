@@ -2,7 +2,7 @@
 """
 News fetcher module for retrieving financial news articles.
 
-Alpaca's news API (Benzinga-sourced, real-time, ticker-tagged) is the primary
+Alpaca's news API (real-time, ticker-tagged, from several publishers) is the primary
 source; NewsAPI is used as a fallback when Alpaca is not configured or returns
 nothing. Articles are normalized to the NewsAPI shape
 ({title, description, url, publishedAt, source: {name}}) plus a `symbols` list
@@ -50,6 +50,7 @@ def alpaca_data_url(path):
 
 def _normalize_alpaca(item):
     return {
+        "id": item.get("id"),
         "title": _clean_text(item.get("headline")),
         "description": _clean_text(item.get("summary")),
         "url": item.get("url"),

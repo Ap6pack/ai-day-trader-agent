@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 from dataclasses import asdict
 
-from trader import alpaca, config, newsbot
+from trader import alpaca, config, jev_news, newsbot
 from trader.journal import Journal
 
 CREDENTIALS = ("TYPESAFE_API_KEY", "ALPACA_API_KEY", "ALPACA_SECRET_KEY", "NEWS_API_KEY")
@@ -35,6 +35,7 @@ def status() -> dict:
             "account_mode": alpaca._mode_or_none(),
             "orders_today": journal.count_events_today(newsbot.ORDER_EVENT),
         },
+        "jev_model": jev_news.model_name(),
         "journal": str(journal.path),
         "credentials": {name: "set" if config.secret(name) else "missing" for name in CREDENTIALS},
     }

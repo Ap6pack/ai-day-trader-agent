@@ -6,6 +6,31 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Security
+- The order guard let Robinhood's OCO tool, `place_advanced_order`, through unchecked, in
+  review-only mode too. It now follows the same rules as other equity orders, and any
+  `place_*` tool the guard does not know is blocked.
+
+### Changed
+- Jev is pinned to `jev-1.16.0` (long-term support) instead of the moving `jev-latest`
+  alias. An existing `TYPESAFE_MODEL` in `.env` still wins. Signals record the model that
+  answered, `trader.status` shows the configured one, and `newsbot replay --model` compares
+  versions.
+- Alpaca errors show Alpaca's own reason, code and request id, not only the HTTP status.
+- Dependencies updated: typesafe-sdk 0.7.6, websockets 17.4, fastapi 0.168.4,
+  uvicorn 0.58.0, requests 2.34.2, pytest 9.2.0, httpx 0.29.0.
+
+### Fixed
+- The pre-close flatten counted a position as closed even when Alpaca refused to close it
+  (a 207 response with a per-position error), leaving it open overnight without a stop. It
+  now reports the refusal and retries. On live, one refused symbol no longer stops the rest.
+- Two stories sharing one URL no longer share one Jev judgment.
+- Order statuses added by Alpaca (`pending_review` and others) count as open.
+- A desk test that failed once its hard-coded headline dates were a day old.
+
+### Removed
+- `daytrade_count` from the desk's account data: Alpaca removed it with the PDT rule.
+
 ### Added
 - The agents run on their own: `python -m trader.desk` starts the news bot as a
   supervised process (`trader.supervisor`: restarted with backoff if it stops; setup

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi.testclient import TestClient
@@ -165,9 +165,10 @@ def test_websocket_hello_and_watch(env, journal, monkeypatch):
 
 def test_judge_applies_the_bot_rules_to_recent_headlines(env, journal, monkeypatch):
     env.setenv("TYPESAFE_API_KEY", "t")
+    recent = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
     articles = [
-        {"title": "Nvidia wins $5B contract", "publishedAt": "2026-09-28T10:00:00Z", "url": "u1"},
-        {"title": "10 stocks to watch", "publishedAt": "2026-09-28T09:00:00Z", "url": "u2"},
+        {"title": "Nvidia wins $5B contract", "publishedAt": recent, "url": "u1"},
+        {"title": "10 stocks to watch", "publishedAt": recent, "url": "u2"},
     ]
     judgments = {
         "Nvidia wins $5B contract": {"relevance": 0.97, "materiality": 0.8, "p_bullish": 0.9,
