@@ -15,6 +15,7 @@ import asyncio
 import logging
 import subprocess
 import sys
+import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
@@ -56,31 +57,51 @@ class NewsbotProcess:
         self.error: Optional[str] = None
         self.backoff = MIN_BACKOFF
         self._retry_at: Optional[datetime] = None
+        # Start, stop and the supervision check run in different threads: one at a time,
+        # or two starts launch two bots and stop() only knows about one of them.
+        self._lock = threading.RLock()
 
     # --- control -------------------------------------------------------------------
 
     @property
     def running(self) -> bool:
-        return self.proc is not None and self.proc.poll() is None
+        proc = self.proc  # another thread may clear it
+        return proc is not None and proc.poll() is None
 
     def start(self) -> Dict[str, Any]:
-        self.wanted, self.error, self._retry_at = True, None, None
-        if not self.running:
-            self._spawn()
-        return self.status()
+        with self._lock:
+            self.wanted, self.error, self._retry_at = True, None, None
+            if not self.running:
+                self._try_spawn()
+            return self.status()
 
     def stop(self, timeout: float = 10.0) -> Dict[str, Any]:
-        self.wanted, self._retry_at = False, None
-        proc, self.proc = self.proc, None
-        if proc is not None and proc.poll() is None:
-            proc.terminate()
-            try:
-                proc.wait(timeout=timeout)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait(timeout=timeout)
-        self._changed()
-        return self.status()
+        with self._lock:
+            self.wanted, self._retry_at, self.error = False, None, None
+            proc = self.proc
+            if proc is not None and proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=timeout)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=timeout)
+            self.proc = None  # only once it has exited
+            self._changed()
+            return self.status()
+
+    def _try_spawn(self) -> bool:
+        """Start the bot; if the launch itself fails, report it and schedule another try."""
+        try:
+            self._spawn()
+        except Exception as exc:
+            self.backoff = min(MAX_BACKOFF, self.backoff * 2)
+            self._retry_at = self.now() + timedelta(seconds=self.backoff)
+            self.error = f"could not launch the news bot: {exc}; retrying"
+            logger.error(self.error)
+            self._changed()
+            return False
+        return True
 
     def _spawn(self) -> None:
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -89,7 +110,7 @@ class NewsbotProcess:
             log.flush()
             self.proc = self.popen(self.command, stdout=log, stderr=subprocess.STDOUT,
                                    cwd=str(config.PROJECT_ROOT))
-        self.started_at = self.now()
+        self.started_at, self.error = self.now(), None
         logger.info(f"News bot started (pid {self.proc.pid}); output in {self.log_path}")
         self._changed()
 
@@ -97,6 +118,10 @@ class NewsbotProcess:
 
     def check(self) -> None:
         """Notice an exit and restart (with backoff) unless stopped or misconfigured."""
+        with self._lock:
+            self._check()
+
+    def _check(self) -> None:
         if not self.wanted:
             return
         if self.proc is not None:
@@ -118,13 +143,13 @@ class NewsbotProcess:
             return
         if self._retry_at is not None and self.now() >= self._retry_at:
             self._retry_at = None
-            self.restarts += 1
-            self._spawn()
+            if self._try_spawn():
+                self.restarts += 1
 
     async def watch(self, interval: float = 2.0) -> None:
         while True:
             try:
-                self.check()
+                await asyncio.to_thread(self.check)  # may wait for a stop in progress
             except Exception:
                 logger.exception("News bot supervision check failed")
             await asyncio.sleep(interval)
@@ -140,14 +165,16 @@ class NewsbotProcess:
         return " | ".join(body[-lines:])
 
     def status(self) -> Dict[str, Any]:
+        proc, retry_at = self.proc, self._retry_at  # not locked: a stop can take seconds
+        running = proc is not None and proc.poll() is None
         return {
-            "managed": self.wanted or self.running or self.error is not None,
-            "running": self.running,
-            "pid": self.proc.pid if self.running else None,
-            "started_at": self.started_at.isoformat(timespec="seconds") if self.started_at and self.running else None,
+            "managed": self.wanted or running or self.error is not None,
+            "running": running,
+            "pid": proc.pid if running else None,
+            "started_at": self.started_at.isoformat(timespec="seconds") if self.started_at and running else None,
             "restarts": self.restarts,
             "last_exit": self.last_exit,
-            "restart_at": self._retry_at.isoformat(timespec="seconds") if self._retry_at else None,
+            "restart_at": retry_at.isoformat(timespec="seconds") if retry_at else None,
             "error": self.error,
             "log": str(self.log_path),
         }

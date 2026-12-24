@@ -27,8 +27,6 @@ python -m pytest tests/regressions/ --runxfail -q    # see every real failure me
 
 | ID | Defect | Test | Severity |
 |---|---|---|---|
-| A1 | `stop()` cancels the asyncio task but the `to_thread` worker finishes the cycle and keeps submitting orders | `test_a1_no_order_is_placed_after_stop` | high |
-| A1b | Two concurrent `start()`s orphan a `_loop` task that no `stop()` can reach | `test_a1b_concurrent_starts_leave_no_orphan_task` | high |
 | B1 | `flatten_owned` sells a snapshot quantity after swallowing a cancel failure — double exit, or sells the operator's own shares | `test_b1_flatten_does_not_sell_an_already_exited_position` | medium |
 | B2 | `flatten_owned` never cancels an unfilled BUY parent; it can still fill after "flatten" reports success | `test_b2_flatten_cancels_a_working_buy_entry` | medium |
 | B3 | The flatten retry mints a new `client_order_id` per attempt, so a 5xx-after-acceptance duplicates the sell | `test_b3_flatten_retry_reuses_one_idempotency_key` | medium |
@@ -37,8 +35,6 @@ python -m pytest tests/regressions/ --runxfail -q    # see every real failure me
 | C1b | A buy cancelled after a partial fill drops out of the daily count | `test_c1b_a_partially_filled_then_cancelled_buy_still_counts` | medium |
 | D1a | `analyze()` drops `get_bars()`'s `source`, so nothing downstream knows the provenance | `test_d1a_analysis_result_carries_its_market_data_provenance` | high |
 | D1b | Demo prices build and send real bracket orders | `test_d1b_broker_modes_refuse_demo_sourced_prices` | high |
-| E1 | Two concurrent STARTs launch two news bots; STOP kills one and reports stopped | `test_e1_concurrent_starts_launch_one_process` | high |
-| E2 | A failed respawn clears `_retry_at` before spawning, leaving a state no later `check()` can act on | `test_e2_a_failed_respawn_schedules_another_attempt` | medium |
 | F1a | `/ws/desk` never validates `Origin`; any page reads the live account stream | `test_f1a_websocket_rejects_a_hostile_origin` | high |
 | F1b | No `Host` validation anywhere — DNS rebinding reaches every endpoint | `test_f1b_requests_for_a_foreign_host_are_refused` | high |
 | F1c | The bodyless cancel route is a CORS simple request; chained with F1a it strips a live stop-loss with no rebinding | `test_f1c_bodyless_cross_origin_cancel_is_refused` | high |
@@ -51,6 +47,10 @@ python -m pytest tests/regressions/ --runxfail -q    # see every real failure me
 | ID | Defect | Fix | Test |
 |---|---|---|---|
 | H2 | A 207 multi-status flatten counted refused positions as closed, then suppressed retries for the session | `da3ce1d` | `test_h2_a_partially_failed_flatten_is_not_counted_as_closed` |
+| A1 | `stop()` could not reach the worker thread, which finished the cycle and kept submitting orders | stop/start fixes | `test_a1_no_order_is_placed_after_stop` |
+| A1b | Two concurrent `start()`s orphaned a `_loop` task that no `stop()` could reach | stop/start fixes | `test_a1b_concurrent_starts_leave_no_orphan_task` |
+| E1 | Two concurrent STARTs launched two news bots; STOP killed one and reported stopped | stop/start fixes | `test_e1_concurrent_starts_launch_one_process` |
+| E2 | A failed respawn left a state no later `check()` could act on | stop/start fixes | `test_e2_a_failed_respawn_schedules_another_attempt` |
 | T1 | Suite red: a hard-coded fixture date aged past the 24h judge window | `ca32922` | `tests/test_desk.py::test_judge_headline_age_is_measured_against_an_injected_clock` |
 | S1 | `market_clock()` shipped the API key and secret to any configured host | `df4866a` | `tests/test_alpaca.py::test_market_clock_never_sends_credentials_to_an_unapproved_host` |
 | N1 | `nan`/`inf` limits parsed fine and then never enforced | `8d282a7` | `tests/test_config_numbers.py` |

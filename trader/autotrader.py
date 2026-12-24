@@ -153,6 +153,11 @@ class AutoTrader:
         self.next_cycle_at: Optional[str] = None
         self.last_error: Optional[str] = None
         self._task: Optional[asyncio.Task] = None
+        # One start or stop at a time, so no loop is ever left without a handle.
+        self._lifecycle = asyncio.Lock()
+        # Set when a run is switched off. Cancelling the task cannot reach the worker
+        # thread running a cycle, so that thread checks this before it acts.
+        self._off = threading.Event()
         self._trade_lock = threading.Lock()
         self._flattened_for: Optional[str] = None
 
@@ -185,16 +190,29 @@ class AutoTrader:
                 self.broker.require_mode(config.mode, who=f"Autopilot {config.mode} mode")
             except Exception as exc:
                 raise ValueError(str(exc)) from exc
-        await self.stop(announce=False)
-        self.limits = Limits.from_env()
-        self.config, self.cycles, self.last_error = config, 0, None
-        self._task = asyncio.create_task(self._loop())
-        self._event("autopilot", None, "system",
-                    f"Autopilot ON · {config.mode.upper()} · {','.join(config.symbols)} every {config.interval_seconds}s"
-                    + (f" · portfolio {config.portfolio}" if config.mode == "record" else ""))
-        return self.status()
+        async with self._lifecycle:
+            await self._halt()
+            self.limits = Limits.from_env()
+            self.config, self.cycles, self.last_error = config, 0, None
+            self._off = threading.Event()
+            self._task = asyncio.create_task(self._loop(config, self._off))
+            self._event("autopilot", None, "system",
+                        f"Autopilot ON · {config.mode.upper()} · {','.join(config.symbols)} "
+                        f"every {config.interval_seconds}s"
+                        + (f" · portfolio {config.portfolio}" if config.mode == "record" else ""))
+            return self.status()
 
     async def stop(self, announce: bool = True) -> Dict[str, Any]:
+        """Switch off. Once this returns, the autopilot places no more orders."""
+        self._off.set()  # before waiting for the lock: a running cycle stops trading now
+        async with self._lifecycle:
+            await self._halt()
+            if announce:
+                self._event("autopilot", None, "system", "Autopilot OFF")
+            return self.status()
+
+    async def _halt(self) -> None:
+        self._off.set()
         task, self._task = self._task, None
         if task and not task.done():
             task.cancel()
@@ -202,16 +220,18 @@ class AutoTrader:
                 await task
             except (asyncio.CancelledError, Exception):
                 pass
+        # An order already being sent holds the trade lock: wait for its result.
+        await asyncio.to_thread(self._wait_for_trade)
         self.current_symbol = self.next_cycle_at = None
-        if announce:
-            self._event("autopilot", None, "system", "Autopilot OFF")
-        return self.status()
 
-    async def _loop(self) -> None:
+    def _wait_for_trade(self) -> None:
+        with self._trade_lock:
+            pass
+
+    async def _loop(self, config: RunConfig, off: threading.Event) -> None:
         while True:
-            config = self.config
             try:
-                await asyncio.to_thread(self.run_cycle, config)
+                await asyncio.to_thread(self.run_cycle, config, off)
                 self.last_error = None
             except asyncio.CancelledError:
                 raise
@@ -227,10 +247,10 @@ class AutoTrader:
                 step = min(FLATTEN_CHECK_SECONDS, config.interval_seconds - waited)
                 await asyncio.sleep(step)
                 waited += step
-                await asyncio.to_thread(self.maybe_flatten, config)
+                await asyncio.to_thread(self.maybe_flatten, config, off)
             self.next_cycle_at = None
 
-    def maybe_flatten(self, config: RunConfig) -> Optional[int]:
+    def maybe_flatten(self, config: RunConfig, off: Optional[threading.Event] = None) -> Optional[int]:
         """Close the autopilot's own positions once per session, flatten_minutes before the close."""
         if config.mode not in BROKER_MODES:
             return None
@@ -241,6 +261,8 @@ class AutoTrader:
                     or next_close - self.now() > timedelta(minutes=self.limits.flatten_minutes)):
                 return None
             with self._trade_lock:
+                if off is not None and off.is_set():
+                    return None
                 closed = self.broker.flatten_owned(ORDER_PREFIX)
                 self._flattened_for = clock["next_close"]
         except Exception as exc:
@@ -306,18 +328,26 @@ class AutoTrader:
         held = [s for s in self._held_symbols(config) if s not in self.last_universe]
         return held + self.last_universe
 
-    def run_cycle(self, config: RunConfig) -> List[Dict[str, Any]]:
+    def run_cycle(self, config: RunConfig, off: Optional[threading.Event] = None) -> List[Dict[str, Any]]:
+        """Analyze every symbol once. Ends early when `off` is set (the run was switched off)."""
+        off = off or threading.Event()
         self.cycles += 1
         results = []
         for symbol in self.cycle_symbols(config):
+            if off.is_set():
+                return results
             self.current_symbol = symbol
             self._event("analysis_started", symbol, "info", f"Analysis started for {symbol}")
             try:
                 capital, held, source = self._capital_and_held(config, symbol)
                 result = self.analyze(symbol, capital, held, capital_source=source)
             except Exception as exc:
+                if off.is_set():
+                    return results
                 self._event("analysis_error", symbol, "error", f"{symbol}: analysis failed - {exc}")
                 continue
+            if off.is_set():
+                return results
             for name, sig in (result.get("all_signals") or {}).items():
                 self._event("strategy_signal", symbol, "info",
                             f"{name.capitalize()}: {sig.get('signal')} ({(sig.get('strength') or 0):.0%}) - "
@@ -331,8 +361,9 @@ class AutoTrader:
                     symbol, rec.lower(), result["current_price"], confidence=result["confidence"],
                     thesis=f"{THESIS_PREFIX} {result['primary_strategy']}: {result['reason']}"[:500],
                     mode=f"autopilot-{config.mode}", now=self.now())
-            results.append(self.act(result, config))
-        self.current_symbol = None
+            results.append(self.act(result, config, off))
+        if not off.is_set():
+            self.current_symbol = None
         return results
 
     # --- acting on a decision -------------------------------------------------------------
@@ -364,7 +395,8 @@ class AutoTrader:
             return f"cooldown: traded {symbol} within {lim.cooldown_minutes} min"
         return None
 
-    def act(self, result: Dict[str, Any], config: RunConfig) -> Dict[str, Any]:
+    def act(self, result: Dict[str, Any], config: RunConfig,
+            off: Optional[threading.Event] = None) -> Dict[str, Any]:
         symbol, rec = result["symbol"], result["recommendation"]
         with self._trade_lock:
             try:
@@ -383,6 +415,10 @@ class AutoTrader:
                     self._event("order_skipped", symbol, "warning", f"{symbol}: {rec} not placed - {reason}")
                     return {"symbol": symbol, "action": "none", "reason": reason}
                 result = {**result, "quantity": qty}
+            # Last check before the order: the limit checks above call the broker, and
+            # the autopilot may have been switched off meanwhile.
+            if off is not None and off.is_set():
+                return {"symbol": symbol, "action": "none", "reason": "autopilot switched off"}
             try:
                 if config.mode == "record":
                     fill = self.portfolios.record_fill(config.portfolio, symbol, rec.lower(), qty, price,

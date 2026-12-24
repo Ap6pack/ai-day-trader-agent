@@ -92,15 +92,6 @@ def test_f1d_confirm_live_is_a_human_confirmation_not_an_access_control(client):
 # --- E: one news bot, and a restart loop that does not give up -------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="FINDING-E1: NewsbotProcess.start() is an unsynchronised check-then-spawn "
-           "and _spawn assigns self.proc only after Popen returns, so two concurrent "
-           "starts launch two processes and the handle to the first is overwritten. "
-           "stop() then kills one and reports stopped while the orphan keeps running - "
-           "and Alpaca allows one news stream per account. Remove when the lifecycle "
-           "is serialised under a lock.",
-)
 def test_e1_concurrent_starts_launch_one_process(tmp_path):
     import threading
 
@@ -131,14 +122,6 @@ def test_e1_concurrent_starts_launch_one_process(tmp_path):
     assert alive == [], f"{len(alive)} process(es) survived stop()"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="FINDING-E2: check() clears self._retry_at BEFORE calling _spawn(), so a "
-           "spawn that raises (Popen OSError, unwritable log) leaves wanted=True, "
-           "proc=None, _retry_at=None - a state neither branch of check() can ever "
-           "act on again. The supervisor is permanently stopped with error=None and "
-           "the UI shows no fault. Remove when a failed respawn reschedules.",
-)
 def test_e2_a_failed_respawn_schedules_another_attempt(tmp_path):
     from datetime import datetime, timedelta, timezone
 
