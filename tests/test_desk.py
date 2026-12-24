@@ -479,6 +479,21 @@ def agents_app(journal, spy):
     return desk.create_app(journal=journal, background=False, start_agents=True, newsbot_process=spy)
 
 
+def test_demo_mode_never_sends_an_order_to_alpaca(env, journal, monkeypatch):
+    for name, value in (("DESK_DEMO_MODE", "true"), ("ALPACA_API_KEY", "k"), ("ALPACA_SECRET_KEY", "s")):
+        env.setenv(name, value)
+    sent = []
+    monkeypatch.setattr(desk.alpaca, "submit_order", lambda p: sent.append(p) or {"id": "x"})
+    with TestClient(desk.create_app(journal=journal, background=False)) as c:
+        body = {"symbol": "NVDA", "side": "buy", "qty": 1}
+        refused = c.post("/api/desk/orders", json={**body, "confirm_live": True})
+        assert refused.status_code == 400 and "simulated" in refused.json()["detail"]
+        pilot = c.post("/api/desk/autopilot", json={"symbols": ["NVDA"], "interval_seconds": 60, "mode": "paper"})
+        assert pilot.status_code == 400 and "simulated" in pilot.json()["detail"]
+        assert c.post("/api/desk/orders", json={**body, "destination": "default"}).json()["submitted"]
+    assert sent == []
+
+
 def test_agent_settings_defaults_and_env(env):
     for name in ("DESK_START_NEWSBOT", "DESK_AUTOPILOT_MODE", "DESK_AUTOPILOT_SYMBOLS",
                  "DESK_AUTOPILOT_INTERVAL_SECONDS", "DESK_AUTOPILOT_PORTFOLIO"):

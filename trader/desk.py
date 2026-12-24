@@ -894,6 +894,9 @@ def create_app(journal: Optional[Journal] = None, background: bool = True,
                 DESK_ORDER_EVENT, tool="desk", symbol=symbol, side=req.side.lower(), quantity=req.qty,
                 price=price, detail=detail, payload=result))
             return result
+        if market_feed.demo_mode_enabled():
+            raise HTTPException(400, "Demo mode shows simulated prices: no orders are sent to Alpaca. "
+                                     "Use a local portfolio, or set DESK_DEMO_MODE=false")
         if not alpaca_configured():
             raise HTTPException(400, "Alpaca keys not configured")
         mode = alpaca._mode_or_none()

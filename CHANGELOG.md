@@ -21,6 +21,9 @@ All notable changes to this project will be documented in this file.
   uvicorn 0.58.0, requests 2.34.2, pytest 9.2.0, httpx 0.29.0.
 
 ### Fixed
+- Simulated prices can no longer lead to a broker order. With `DESK_DEMO_MODE=true` the
+  autopilot refuses paper and live modes and the desk's ticket refuses Alpaca orders.
+  Analysis results name their `price_source`, and the autopilot orders only on a real one.
 - Switching the autopilot off stops its orders at once. A cycle already running used to
   finish and keep trading; now only an order already being sent completes, and STOP waits
   for it.
