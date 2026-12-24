@@ -32,6 +32,9 @@ if `python` is not the venv's).
 - **Every order is a limit order or a dollar-amount order**, reviewed first with
   `review_equity_order`. The guard rejects market orders by share count and any order
   without a matching review in the last few minutes.
+- **Options** need `TRADER_ALLOW_OPTIONS=true`. Look the contract up with
+  `get_option_instruments`, then `review_option_order`, then ask for confirmation. Only
+  limit orders that buy to open, or orders that close, pass the guard.
 - **Never invent numbers.** Quantities, prices and account figures come from the user or
   from tool results.
 - **Journal every decision, including passes.** A strategy that is not journaled cannot

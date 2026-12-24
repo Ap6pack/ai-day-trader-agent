@@ -106,6 +106,25 @@ order passes only if:
 The same rules cover OCO orders (`place_advanced_order`), sized at their higher leg. Any
 other `place_*` tool Robinhood adds is blocked until the guard supports it.
 
+**Options** (`TRADER_ALLOW_OPTIONS=true`) follow the daily limit and these rules:
+
+- Buying to open is sized at price x contracts x 100 and capped like any buy. Closing is
+  not capped. Both need a limit price (a stop price is enough to close).
+- Selling to open is blocked, covered calls and spreads included: the premium does not
+  show how much the position can lose. So are rolls (close first, then open) and exercising.
+- A review is not required, but your approval still is.
+- With `TRADER_ALLOWED_SYMBOLS` set, look the contract up with `get_option_instruments`
+  first: orders name contracts by id only. The guard sees lookups only if the
+  `PostToolUse` matcher in `.claude/settings.json` includes that tool. Claude may not edit
+  that file, so change the matcher yourself, then restart Claude Code:
+
+  ```json
+  "matcher": "mcp__.*[Rr]obinhood.*__(review_.*_order|preview_crypto_order|place_.*_order|exercise_option|get_option_instruments)$",
+  ```
+
+  Until then an options order is blocked while that list is set. The same line also
+  records option and OCO reviews.
+
 Passing the guard does not approve an order: Claude Code still asks you. Any error in
 the guard blocks the order. The project settings also stop Claude's file tools from
 reading `.env` or editing the guard's configuration.

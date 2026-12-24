@@ -25,6 +25,10 @@ All notable changes to this project will be documented in this file.
   uvicorn 0.58.0, requests 2.34.2, pytest 9.2.0, httpx 0.29.0.
 
 ### Fixed
+- Robinhood options orders were always blocked, even with `TRADER_ALLOW_OPTIONS=true`: the
+  guard read stock fields, while Robinhood sends contract ids in legs. Buying to open and
+  closing now work. Selling to open, rolls and exercising are blocked, because the request
+  does not show what they can cost.
 - `ALPACA_LIVE_MAX_ORDERS_PER_DAY` holds when the news bot, the autopilot and the desk buy
   at the same moment: each live buy reserves its place in `data/live_orders.db` first. A
   buy canceled after a partial fill now counts, and so does one whose answer was lost.
