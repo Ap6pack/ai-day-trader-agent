@@ -22,7 +22,9 @@ HOSTILE = "https://evil.example"
 
 
 @pytest.fixture
-def client(journal):
+def client(journal, monkeypatch):
+    # Starlette's TestClient always sends Host: testserver.
+    monkeypatch.setattr(desk, "LOCAL_HOSTS", desk.LOCAL_HOSTS | {"testserver"})
     with TestClient(desk.create_app(journal=journal, background=False,
                                     start_agents=False)) as c:
         yield c
@@ -31,27 +33,12 @@ def client(journal):
 # --- F: a browser on another origin must not drive the desk ----------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="FINDING-F1a: the /ws/desk handler checks only the token query param and "
-           "never the Origin header. WebSockets are exempt from the same-origin "
-           "policy, so with DESK_TOKEN unset (the default) a page on any origin "
-           "completes the handshake and reads the account stream - live mode, equity, "
-           "positions and open order ids. Remove when Origin is validated.",
-)
 def test_f1a_websocket_rejects_a_hostile_origin(client):
     with pytest.raises(Exception):
         with client.websocket_connect("/ws/desk", headers={"Origin": HOSTILE}):
             pass
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="FINDING-F1b: no TrustedHostMiddleware and no Host check anywhere, so a "
-           "DNS-rebinding page that re-resolves its own domain to 127.0.0.1 becomes "
-           "same-origin and reaches every endpoint, including order submission on a "
-           "live account. Remove when the Host header is validated.",
-)
 def test_f1b_requests_for_a_foreign_host_are_refused(client):
     response = client.get("/api/desk/config", headers={"Host": "rebind.attacker.tld"})
     assert response.status_code in (400, 421), (
@@ -59,15 +46,6 @@ def test_f1b_requests_for_a_foreign_host_are_refused(client):
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="FINDING-F1c: POST /api/desk/orders/{id}/cancel takes no body, so it is a "
-           "CORS *simple request* - no preflight, and the side effect lands even "
-           "though the browser hides the response. Chained with F1a (which leaks open "
-           "order ids) this cancels a protective stop-loss from a hostile page with no "
-           "rebinding at all. Remove when state-changing routes require a header or "
-           "token a cross-origin simple request cannot set.",
-)
 def test_f1c_bodyless_cross_origin_cancel_is_refused(client, monkeypatch):
     reached = []
     monkeypatch.setattr(desk.alpaca, "cancel_order", lambda oid: reached.append(oid))
@@ -78,6 +56,45 @@ def test_f1c_bodyless_cross_origin_cancel_is_refused(client, monkeypatch):
     assert reached == [], (
         f"a cross-origin bodyless POST cancelled order {reached[0]!r}"
     )
+
+
+@pytest.mark.parametrize("host, headers, refused", [
+    ("127.0.0.1:8000", {}, False),                                      # curl, scripts
+    ("localhost:8000", {"origin": "http://localhost:8000"}, False),     # the desk's own page
+    ("[::1]:8000", {"origin": "http://[::1]:8000", "sec-fetch-site": "same-origin"}, False),
+    ("127.0.0.1:8000", {"sec-fetch-site": "none"}, False),              # typed address
+    ("127.0.0.1:8000", {"origin": "http://127.0.0.1:3000"}, True),      # another local app
+    ("127.0.0.1:8000", {"origin": "null"}, True),                       # sandboxed frame
+    ("127.0.0.1:8000", {"origin": ""}, True),
+    ("127.0.0.1:8000", {"sec-fetch-site": "cross-site"}, True),         # an <img> or no-cors GET
+    ("127.0.0.1:8000", {"sec-fetch-site": "same-site"}, True),
+    ("localhost.evil.example", {}, True),
+    ("127.0.0.1@evil.example", {}, True),
+    ("[bad", {}, True),
+    ("", {}, True),
+])
+def test_f1_only_the_desks_own_page_gets_in_without_a_token(host, headers, refused):
+    from starlette.datastructures import Headers
+
+    result = desk.browser_refusal("/api/desk/config", Headers({"host": host, **headers}))
+    assert (result is not None) is refused, result
+
+
+def test_f1_a_link_from_another_site_can_still_open_the_page(client):
+    page = client.get("/desk", headers={"Sec-Fetch-Site": "cross-site"})
+    assert page.status_code == 200 and page.headers["x-frame-options"] == "DENY"
+
+
+def test_f1_a_token_replaces_the_browser_checks(client, monkeypatch):
+    """A desk behind a proxy or on another host name has a token, which no other site knows."""
+    monkeypatch.setenv("DESK_TOKEN", "s3cret")
+    remote = {"Host": "desk.example", "Origin": "https://desk.example"}
+    assert client.get("/api/desk/config", headers=remote).status_code == 401
+    assert client.get("/api/desk/config",
+                      headers={**remote, "Authorization": "Bearer s3cret"}).status_code == 200
+    with pytest.raises(Exception):
+        with client.websocket_connect("/ws/desk", headers={"Origin": HOSTILE}) as ws:
+            ws.receive_json()
 
 
 def test_f1d_confirm_live_is_a_human_confirmation_not_an_access_control(client):

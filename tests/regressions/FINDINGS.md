@@ -33,9 +33,6 @@ python -m pytest tests/regressions/ --runxfail -q    # see every real failure me
 | C1a | `check_live_buy` and `submit_order` are separate operations with no shared reservation | `test_c1a_concurrent_live_buys_cannot_exceed_the_daily_cap` | medium |
 | C1a-xproc | The same cap across OS processes — the test that distinguishes an in-process lock from a durable reservation | `test_c1a_cross_process_live_buys_cannot_exceed_the_daily_cap` | medium |
 | C1b | A buy cancelled after a partial fill drops out of the daily count | `test_c1b_a_partially_filled_then_cancelled_buy_still_counts` | medium |
-| F1a | `/ws/desk` never validates `Origin`; any page reads the live account stream | `test_f1a_websocket_rejects_a_hostile_origin` | high |
-| F1b | No `Host` validation anywhere — DNS rebinding reaches every endpoint | `test_f1b_requests_for_a_foreign_host_are_refused` | high |
-| F1c | The bodyless cancel route is a CORS simple request; chained with F1a it strips a live stop-loss with no rebinding | `test_f1c_bodyless_cross_origin_cancel_is_refused` | high |
 | H1 | The `pending` CLI's midnight cutoff excludes the session the 16:20 ET scoring run exists to score | `test_h1_the_pending_command_lists_same_day_decisions_after_the_close` | low |
 | I1 | `fuse()`'s `elif confirming:` makes the conflict penalty unreachable whenever anything agrees | `test_i1_a_conflicting_signal_never_raises_confidence` | high |
 | P1 | `Portfolios.record_fill` reads before the write lock — concurrent fills overspend the cash balance | `test_p1_concurrent_fills_cannot_overspend_the_cash_balance` | high |
@@ -51,6 +48,9 @@ python -m pytest tests/regressions/ --runxfail -q    # see every real failure me
 | E2 | A failed respawn left a state no later `check()` could act on | stop/start fixes | `test_e2_a_failed_respawn_schedules_another_attempt` |
 | D1a | `analyze()` dropped the source of its prices | demo price fix | `test_d1a_analysis_result_carries_its_market_data_provenance` |
 | D1b | Demo prices built and sent real bracket orders | demo price fix | `test_d1b_broker_modes_refuse_demo_sourced_prices` |
+| F1a | `/ws/desk` never validated `Origin`; any page could read the live account stream | desk access fix | `test_f1a_websocket_rejects_a_hostile_origin` |
+| F1b | No `Host` validation: DNS rebinding reached every endpoint | desk access fix | `test_f1b_requests_for_a_foreign_host_are_refused` |
+| F1c | A cross-origin bodyless POST could cancel a stop-loss | desk access fix | `test_f1c_bodyless_cross_origin_cancel_is_refused` |
 | T1 | Suite red: a hard-coded fixture date aged past the 24h judge window | `ca32922` | `tests/test_desk.py::test_judge_headline_age_is_measured_against_an_injected_clock` |
 | S1 | `market_clock()` shipped the API key and secret to any configured host | `df4866a` | `tests/test_alpaca.py::test_market_clock_never_sends_credentials_to_an_unapproved_host` |
 | N1 | `nan`/`inf` limits parsed fine and then never enforced | `8d282a7` | `tests/test_config_numbers.py` |
@@ -78,7 +78,7 @@ Not defects — behaviour that must not regress while the above are fixed:
   because the intended sizing curve is an open product decision. Settle that
   before changing `position_size`.
 - **Browser-level exploitability.** `TestClient` is not a browser. The F1 tests
-  prove the *server* has no check; what a given browser permits (Private
+  prove the *server* refuses; what a given browser permits (Private
   Network Access, preflight behaviour) varies and is not asserted.
 - **`.claude/settings.json` hardening.** The deny-list and PostToolUse matcher
   changes cannot be made or tested from inside this repo's own tooling — the
