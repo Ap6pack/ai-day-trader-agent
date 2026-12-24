@@ -25,6 +25,9 @@ All notable changes to this project will be documented in this file.
   uvicorn 0.58.0, requests 2.34.2, pytest 9.2.0, httpx 0.29.0.
 
 ### Fixed
+- `ALPACA_LIVE_MAX_ORDERS_PER_DAY` holds when the news bot, the autopilot and the desk buy
+  at the same moment: each live buy reserves its place in `data/live_orders.db` first. A
+  buy canceled after a partial fill now counts, and so does one whose answer was lost.
 - Closing an agent's position could sell your own shares, or open a short. The agents now
   cancel their open orders in the symbol (entries that may still fill included), wait until
   each has finished, recount, and sell no more than the account holds. A retry after a lost

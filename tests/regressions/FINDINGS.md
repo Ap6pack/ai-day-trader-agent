@@ -25,11 +25,7 @@ python -m pytest tests/regressions/ --runxfail -q    # see every real failure me
 
 ## Open findings
 
-| ID | Defect | Test | Severity |
-|---|---|---|---|
-| C1a | `check_live_buy` and `submit_order` are separate operations with no shared reservation | `test_c1a_concurrent_live_buys_cannot_exceed_the_daily_cap` | medium |
-| C1a-xproc | The same cap across OS processes — the test that distinguishes an in-process lock from a durable reservation | `test_c1a_cross_process_live_buys_cannot_exceed_the_daily_cap` | medium |
-| C1b | A buy cancelled after a partial fill drops out of the daily count | `test_c1b_a_partially_filled_then_cancelled_buy_still_counts` | medium |
+None. Add new ones here as a table of ID, defect, test and severity.
 
 ## Fixed, guarded elsewhere
 
@@ -51,6 +47,9 @@ python -m pytest tests/regressions/ --runxfail -q    # see every real failure me
 | B1 | `flatten_owned` could sell shares an exit had already sold, out of the operator's own | closing positions fix | `test_b1_flatten_does_not_sell_an_already_exited_position` |
 | B2 | `flatten_owned` left an unfilled BUY entry working | closing positions fix | `test_b2_flatten_cancels_a_working_buy_entry` |
 | B3 | A flatten retry after a lost answer could sell twice | closing positions fix | `test_b3_flatten_retry_reuses_one_idempotency_key` |
+| C1a | The live daily cap was checked and used in two separate steps | daily limit fix | `test_c1a_concurrent_live_buys_cannot_exceed_the_daily_cap` |
+| C1a-xproc | The same cap across OS processes | daily limit fix | `test_c1a_cross_process_live_buys_cannot_exceed_the_daily_cap` |
+| C1b | A buy canceled after a partial fill dropped out of the daily count | daily limit fix | `test_c1b_a_partially_filled_then_cancelled_buy_still_counts` |
 | T1 | Suite red: a hard-coded fixture date aged past the 24h judge window | `ca32922` | `tests/test_desk.py::test_judge_headline_age_is_measured_against_an_injected_clock` |
 | S1 | `market_clock()` shipped the API key and secret to any configured host | `df4866a` | `tests/test_alpaca.py::test_market_clock_never_sends_credentials_to_an_unapproved_host` |
 | N1 | `nan`/`inf` limits parsed fine and then never enforced | `8d282a7` | `tests/test_config_numbers.py` |

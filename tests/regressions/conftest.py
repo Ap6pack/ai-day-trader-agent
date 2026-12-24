@@ -55,13 +55,14 @@ def no_network(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def clean_env(monkeypatch):
+def clean_env(monkeypatch, tmp_path, private_data_files):
     """No credential, no operator setting, no .env reaches a regression test."""
     import os
 
     for key in list(os.environ):
         if key.startswith(TRADER_ENV_PREFIXES):
             monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("TRADER_JOURNAL_PATH", str(tmp_path / "data" / "journal.db"))
     # config.load_env() would re-read a real .env from the project root.
     monkeypatch.setattr("trader.config.load_env", lambda path=None: None)
 

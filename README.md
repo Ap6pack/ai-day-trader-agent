@@ -174,11 +174,12 @@ After the close, `trader.autopilot` starts Claude Code unattended (`claude -p`, 
 
 ## Real money (Alpaca live)
 
-> **Not ready for unattended real money.** Two independent reviews found defects that
-> are not yet fixed, including a daily order cap that concurrent agents can exceed. Each is reproduced by a test in
-> [`tests/regressions/`](tests/regressions/) and listed with its severity in
-> [`FINDINGS.md`](tests/regressions/FINDINGS.md). The switches below work as described;
-> the problem is what happens around them.
+> **Not proven with real money.** Two independent reviews found defects in stopping,
+> closing, limits and access. Those listed in
+> [`FINDINGS.md`](tests/regressions/FINDINGS.md) are fixed and tested, but only against
+> a simulated broker.
+> Run on the paper account first, until you have watched it trade, stop and close
+> correctly and the scored results beat simply holding the same stocks.
 
 Everything runs on the Alpaca **paper** account unless you opt in. To trade real money:
 
@@ -208,6 +209,11 @@ no agent can skip them: `ALPACA_LIVE_MAX_ORDER_USD` (default $500 per order),
 `ALPACA_LIVE_MAX_ORDERS_PER_DAY` (default 3) and `ALPACA_LIVE_MAX_DAILY_LOSS_USD`
 (default $200; new buys stop for the day once the account is down that much). Sells
 are never blocked, so you can always get out.
+
+The daily count is shared by the news bot, the autopilot and the desk ticket: each live
+buy takes its place in `data/live_orders.db` before it is sent. If Alpaca's answer is
+lost, that buy keeps its place for the day, since it may have gone through. The count
+covers one computer: do not trade the same live account from two at once.
 
 Your own holdings are kept out of it: on a live account the news bot and the autopilot
 sell and flatten only shares they bought that day, tracked by their order ids, and "close

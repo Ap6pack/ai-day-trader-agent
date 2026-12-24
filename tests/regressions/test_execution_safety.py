@@ -347,14 +347,6 @@ def test_b3_shares_bought_after_a_close_can_be_closed_too(exchange):
 # --- C: the account-wide live cap must actually bound the account -----------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="FINDING-C1a: check_live_buy counts the day's orders and submit_order sends "
-           "them as two separate operations with no shared reservation. Concurrent "
-           "callers (news bot process, autopilot thread, desk ticket) each see the same "
-           "remaining allowance. Instance-local locks cannot help across processes. "
-           "Remove when submission holds a durable cross-process reservation.",
-)
 def test_c1a_concurrent_live_buys_cannot_exceed_the_daily_cap(monkeypatch):
     monkeypatch.setenv("ALPACA_TRADING_BASE_URL", "https://api.alpaca.markets")
     monkeypatch.setenv("ALPACA_LIVE_TRADING", "true")
@@ -454,15 +446,6 @@ def _child_submit(barrier, ledger, errors):
         errors.append(repr(exc))
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="FINDING-C1a-xproc: the same cap, across OS processes. The news bot runs "
-           "as its own process (trader.supervisor spawns it) while the autopilot and "
-           "the desk ticket run in the desk, so a threading.Lock cannot span them. "
-           "This is the test that distinguishes an in-process lock (which would turn "
-           "the sibling test green while real money still over-trades) from a durable "
-           "reservation. Remove only when the reservation survives across processes.",
-)
 def test_c1a_cross_process_live_buys_cannot_exceed_the_daily_cap(monkeypatch):
     import multiprocessing
 
@@ -499,13 +482,6 @@ def test_c1a_cross_process_live_buys_cannot_exceed_the_daily_cap(monkeypatch):
             "ALPACA_LIVE_MAX_ORDERS_PER_DAY=1")
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="FINDING-C1b: check_live_buy excludes status 'canceled' from the daily buy "
-           "count, but a buy cancelled AFTER a partial fill bought real shares with "
-           "real money. It is counted the same as a rejected order that never reached "
-           "the market. Remove when the count keys off filled_qty, not status alone.",
-)
 def test_c1b_a_partially_filled_then_cancelled_buy_still_counts(monkeypatch):
     monkeypatch.setenv("ALPACA_TRADING_BASE_URL", "https://api.alpaca.markets")
     monkeypatch.setenv("ALPACA_LIVE_TRADING", "true")
@@ -526,6 +502,122 @@ def test_c1b_a_partially_filled_then_cancelled_buy_still_counts(monkeypatch):
 
     with pytest.raises(alpaca.LiveLimitError, match="daily buy limit"):
         alpaca.check_live_buy({"symbol": "NVDA", "qty": "1", "side": "buy"})
+
+
+class LiveBuys:
+    """The live account behind alpaca._request, with a say in how each buy is answered."""
+
+    def __init__(self, monkeypatch, cap):
+        for name, value in (("ALPACA_TRADING_BASE_URL", "https://api.alpaca.markets"),
+                            ("ALPACA_LIVE_TRADING", "true"), ("ALPACA_LIVE_MAX_ORDERS_PER_DAY", str(cap)),
+                            ("ALPACA_LIVE_MAX_ORDER_USD", "100000")):
+            monkeypatch.setenv(name, value)
+        self.listed, self.sent, self.failure = [], [], None
+        monkeypatch.setattr(alpaca, "_request", self)
+
+    def __call__(self, method, url, **kwargs):
+        if "/trades/latest" in url:
+            return {"trade": {"p": 10.0}}
+        if url.endswith("/v2/account"):
+            return {"equity": "100000", "last_equity": "100000"}
+        if method == "GET":
+            return list(self.listed)
+        self.sent.append(kwargs["json"])
+        if self.failure:
+            raise self.failure
+        return {"id": "o", "status": "accepted"}
+
+    def buy(self, order_id=None):
+        payload = {"symbol": "NVDA", "qty": "1", "side": "buy", "type": "market", "time_in_force": "day"}
+        return alpaca.submit_order({**payload, **({"client_order_id": order_id} if order_id else {})})
+
+
+def _http_error(status):
+    response = alpaca.requests.Response()
+    response.status_code = status
+    return alpaca.AlpacaAPIError(f"HTTP {status}", response=response)
+
+
+def test_c1a_a_buy_alpaca_does_not_list_yet_still_counts(monkeypatch):
+    live = LiveBuys(monkeypatch, cap=1)
+    live.buy("a")
+    with pytest.raises(alpaca.LiveLimitError, match="1/1.*not listed by Alpaca"):
+        live.buy("b")
+    assert len(live.sent) == 1
+
+
+def test_c1a_a_listed_buy_is_not_counted_twice_and_an_unfilled_cancel_frees_its_place(monkeypatch):
+    live = LiveBuys(monkeypatch, cap=2)
+    live.buy("a")
+    live.listed = [{"client_order_id": "a", "side": "buy", "status": "filled", "filled_qty": "1"}]
+    live.buy("b")
+    live.listed.append({"client_order_id": "b", "side": "buy", "status": "canceled", "filled_qty": "0"})
+    live.buy("c")
+    with pytest.raises(alpaca.LiveLimitError, match="2/2"):
+        live.buy("d")
+
+
+@pytest.mark.parametrize("failure, counts", [
+    (_http_error(403), False),                                     # Alpaca said no
+    (_http_error(502), True),                                      # it may have gone through
+    (alpaca.requests.Timeout("read timed out"), True),
+])
+def test_c1a_a_failed_buy_counts_unless_alpaca_refused_it(monkeypatch, failure, counts):
+    live = LiveBuys(monkeypatch, cap=1)
+    live.failure = failure
+    with pytest.raises(type(failure)):
+        live.buy("a")
+    live.failure = None
+    if counts:
+        with pytest.raises(alpaca.LiveLimitError):
+            live.buy("b")
+    else:
+        live.buy("b")
+
+
+def test_c1a_a_refused_duplicate_keeps_the_first_buys_place(monkeypatch):
+    """A re-delivered headline reuses its order id; Alpaca refuses it, but the first stands."""
+    live = LiveBuys(monkeypatch, cap=2)
+    live.buy("news-1")
+    live.failure = _http_error(422)
+    with pytest.raises(alpaca.AlpacaAPIError):
+        live.buy("news-1")
+    live.failure = None
+    live.buy("news-2")
+    with pytest.raises(alpaca.LiveLimitError, match="2/2"):
+        live.buy("news-3")
+
+
+def test_c1a_reservations_end_with_the_trading_day(monkeypatch):
+    live = LiveBuys(monkeypatch, cap=1)
+    monkeypatch.setattr(alpaca, "market_day_start", lambda now=None: "2026-09-28T00:00:00-04:00")
+    live.buy("a")
+    monkeypatch.setattr(alpaca, "market_day_start", lambda now=None: "2026-09-29T00:00:00-04:00")
+    live.buy("b")
+    with pytest.raises(alpaca.LiveLimitError):
+        live.buy("c")
+
+
+def test_c1a_no_record_no_live_buy_but_sells_still_go(monkeypatch, tmp_path):
+    live = LiveBuys(monkeypatch, cap=5)
+    (tmp_path / "file").write_text("in the way")
+    monkeypatch.setenv("TRADER_JOURNAL_PATH", str(tmp_path / "file" / "journal.db"))
+    with pytest.raises(alpaca.LiveLimitError, match="record is unavailable"):
+        live.buy("a")
+    assert live.sent == []
+    alpaca.submit_order(alpaca.market_order_payload("NVDA", "sell", 1))
+    assert len(live.sent) == 1
+
+
+def test_c1a_alpaca_being_unreachable_is_reported_as_that(monkeypatch):
+    live = LiveBuys(monkeypatch, cap=5)
+
+    def unreachable(*args, **kwargs):
+        raise alpaca.requests.ConnectionError("no route")
+
+    monkeypatch.setattr(alpaca, "_request", unreachable)
+    with pytest.raises(alpaca.requests.ConnectionError):
+        live.buy("a")
 
 
 # --- C: fixed behaviour that must stay fixed --------------------------------

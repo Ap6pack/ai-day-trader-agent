@@ -10,8 +10,9 @@ order function raise (fail closed).
 
 On the live account every buy is checked here, whichever agent sends it,
 against ALPACA_LIVE_MAX_ORDER_USD, ALPACA_LIVE_MAX_ORDERS_PER_DAY and
-ALPACA_LIVE_MAX_DAILY_LOSS_USD. Sells are never blocked, so positions can
-always be exited. close_all_positions() is paper only: on a live account the
+ALPACA_LIVE_MAX_DAILY_LOSS_USD. The daily count holds across processes: each
+buy reserves its place in data/live_orders.db before it is sent. Sells are never
+blocked, so positions can always be exited. close_all_positions() is paper only: on a live account the
 agents close only what they opened (flatten_owned), never your own holdings.
 """
 
@@ -19,11 +20,13 @@ from __future__ import annotations
 
 import math
 import os
+import sqlite3
 import time
 import uuid
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterable, List, Optional
 from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 
@@ -156,8 +159,11 @@ def max_live_qty(price: float, limits: Optional[LiveLimits] = None) -> int:
 
 
 def check_live_buy(payload: Dict[str, Any], limits: Optional[LiveLimits] = None,
-                   now: Optional[datetime] = None) -> None:
-    """Raise LiveLimitError if this live buy breaks a limit. Sells always pass."""
+                   now: Optional[datetime] = None, reserved: Iterable[str] = ()) -> None:
+    """Raise LiveLimitError if this live buy breaks a limit. Sells always pass.
+
+    reserved: client_order_ids of today's live buys sent from this machine. One that
+    Alpaca does not list (yet) still counts against the daily limit."""
     if str(payload.get("side", "")).lower() != "buy":
         return
     limits = limits or LiveLimits.from_env()
@@ -173,10 +179,66 @@ def check_live_buy(payload: Dict[str, Any], limits: Optional[LiveLimits] = None,
         raise LiveLimitError(f"LIVE buys stopped for today: day P&L ${day_pl:,.2f} hit ALPACA_LIVE_MAX_DAILY_LOSS_USD "
                              f"-${limits.max_daily_loss_usd:,.2f}")
     todays = orders(limit=500, status="all", after=market_day_start(now))
-    buys = [o for o in todays if o.get("side") == "buy" and o.get("status") not in ("rejected", "canceled")]
-    if len(buys) >= limits.max_orders_per_day:
-        raise LiveLimitError(f"LIVE daily buy limit reached ({len(buys)}/{limits.max_orders_per_day}, "
-                             f"ALPACA_LIVE_MAX_ORDERS_PER_DAY)")
+    # A canceled buy counts if part of it filled: that was real money.
+    buys = [o for o in todays if o.get("side") == "buy" and (
+        o.get("status") not in ("rejected", "canceled") or float(o.get("filled_qty") or 0) > 0)]
+    unlisted = set(reserved) - {o.get("client_order_id") for o in todays}
+    used = len(buys) + len(unlisted)
+    if used >= limits.max_orders_per_day:
+        raise LiveLimitError(f"LIVE daily buy limit reached ({used}/{limits.max_orders_per_day}, "
+                             f"ALPACA_LIVE_MAX_ORDERS_PER_DAY)"
+                             + (f"; {len(unlisted)} sent but not listed by Alpaca" if unlisted else ""))
+
+
+RESERVATIONS = """CREATE TABLE IF NOT EXISTS live_buys (
+    client_order_id TEXT PRIMARY KEY, day TEXT NOT NULL, ts TEXT NOT NULL)"""
+RESERVATION_WAIT_SECONDS = 60  # another agent may be holding the lock while Alpaca answers
+
+
+def _reservations() -> sqlite3.Connection:
+    path = config.journal_path().with_name("live_orders.db")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path, timeout=RESERVATION_WAIT_SECONDS)
+    conn.execute(RESERVATIONS)
+    return conn
+
+
+def _reserve_live_buy(payload: Dict[str, Any]) -> bool:
+    """Check the live limits and take one of today's buys, as one step across processes.
+
+    The news bot, the autopilot and the desk ticket run in different processes; without a
+    shared record each could see the last free place and use it. Returns False if this
+    client_order_id was already reserved. Raises LiveLimitError, also if the record
+    cannot be used: no reservation, no order."""
+    now = datetime.now(timezone.utc)
+    day = market_day_start(now)[:10]
+    try:
+        with closing(_reservations()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("DELETE FROM live_buys WHERE day != ?", (day,))
+            reserved = {row[0] for row in conn.execute("SELECT client_order_id FROM live_buys")}
+            check_live_buy(payload, now=now, reserved=reserved)
+            conn.execute("INSERT OR IGNORE INTO live_buys VALUES (?, ?, ?)",
+                         (payload["client_order_id"], day, now.isoformat(timespec="seconds")))
+            return payload["client_order_id"] not in reserved
+    except (sqlite3.Error, OSError) as exc:
+        if isinstance(exc, requests.RequestException):
+            raise  # Alpaca could not be asked, which is an OSError too
+        raise LiveLimitError(f"LIVE buy refused: the daily buy record is unavailable ({exc})") from exc
+
+
+def _release_live_buy(client_order_id: str) -> None:
+    try:
+        with closing(_reservations()) as conn, conn:
+            conn.execute("DELETE FROM live_buys WHERE client_order_id = ?", (client_order_id,))
+    except (sqlite3.Error, OSError):
+        pass  # it stays reserved: one buy fewer today
+
+
+def _definitely_refused(exc: Exception) -> bool:
+    """Alpaca answered that it did not take the order. After a timeout or a 5xx it may have."""
+    status = getattr(getattr(exc, "response", None), "status_code", None)
+    return status is not None and 400 <= status < 500 and status != 408
 
 
 def _request(method: str, url: str, **kwargs: Any) -> Any:
@@ -262,9 +324,16 @@ def bracket_order_payload(
 
 
 def submit_order(payload: Dict[str, Any]) -> Dict[str, Any]:
-    if account_mode() == "live":
-        check_live_buy(payload)
-    return _request("POST", trading_base_url() + "/v2/orders", json=payload)
+    if account_mode() != "live" or str(payload.get("side", "")).lower() != "buy":
+        return _request("POST", trading_base_url() + "/v2/orders", json=payload)
+    payload = {**payload, "client_order_id": payload.get("client_order_id") or f"order-{uuid.uuid4()}"}
+    new = _reserve_live_buy(payload)
+    try:
+        return _request("POST", trading_base_url() + "/v2/orders", json=payload)
+    except requests.RequestException as exc:
+        if new and _definitely_refused(exc):
+            _release_live_buy(payload["client_order_id"])
+        raise
 
 
 def close_all_positions() -> List[Dict[str, Any]]:
