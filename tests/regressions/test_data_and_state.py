@@ -23,12 +23,6 @@ LIMITS = Limits(min_confidence=0.5, max_trades_per_day=5, cooldown_minutes=0,
 # --- D: simulated or stale prices must not reach a broker order ------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="FINDING-D1a: analyze() does `get_bars(...).get('bars')`, dropping the "
-           "'source' key, so nothing downstream can tell an Alpaca bar from a "
-           "DESK_DEMO_MODE random walk. Remove when the result carries provenance.",
-)
 def test_d1a_analysis_result_carries_its_market_data_provenance(monkeypatch):
     monkeypatch.setenv("DESK_DEMO_MODE", "true")
     monkeypatch.setattr(analysis.jev_news, "is_configured", lambda: False)
@@ -43,12 +37,6 @@ def test_d1a_analysis_result_carries_its_market_data_provenance(monkeypatch):
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="FINDING-D1b: with DESK_DEMO_MODE=true and a live-configured account, a "
-           "fabricated random-walk price is used to build and send a real bracket "
-           "order. Remove when broker execution modes refuse demo-sourced data.",
-)
 def test_d1b_broker_modes_refuse_demo_sourced_prices(journal, portfolios, monkeypatch):
     monkeypatch.setenv("DESK_DEMO_MODE", "true")
     broker = FakeBroker(mode="paper")
@@ -67,6 +55,44 @@ def test_d1b_broker_modes_refuse_demo_sourced_prices(journal, portfolios, monkey
         "a broker order was built from simulated data: "
         f"{broker.orders[0] if broker.orders else None}"
     )
+
+
+@pytest.mark.parametrize("rec", ["BUY", "SELL"])
+@pytest.mark.parametrize("source", ["demo", None, "caller"])
+def test_d1b_orders_need_a_real_price_source(journal, portfolios, source, rec):
+    """The label alone is enough, with demo mode off: an unknown source is refused too."""
+    broker = FakeBroker(mode="live")
+    pilot = AutoTrader(journal, portfolios, broker=broker, limits=LIMITS, now=lambda: NOW)
+    result = pilot.act({**decision(rec=rec), "price_source": source}, RunConfig(["NVDA"], 60, "live"))
+    assert "not real market data" in result["reason"] and broker.orders == []
+
+
+@pytest.mark.parametrize("mode", ["paper", "live"])
+def test_d1b_broker_modes_do_not_start_in_demo_mode(journal, portfolios, monkeypatch, mode):
+    import asyncio
+
+    monkeypatch.setenv("DESK_DEMO_MODE", "true")
+    pilot = AutoTrader(journal, portfolios, broker=FakeBroker(mode=mode), limits=LIMITS, now=lambda: NOW)
+    with pytest.raises(ValueError, match="simulated"):
+        asyncio.run(pilot.start(RunConfig(["NVDA"], 60, mode)))
+    assert not pilot.running
+
+
+def test_d1b_record_mode_still_works_on_demo_prices(journal, portfolios, monkeypatch):
+    monkeypatch.setenv("DESK_DEMO_MODE", "true")
+    pilot = AutoTrader(journal, portfolios, broker=FakeBroker(), limits=LIMITS, now=lambda: NOW)
+    result = pilot.act({**decision(), "price_source": "demo"}, RunConfig(["NVDA"], 60, "record"))
+    assert result["action"] == "buy" and portfolios.held("default", "NVDA") == 5
+
+
+def test_d1a_a_price_from_the_quote_fallback_names_the_quote_source(monkeypatch):
+    monkeypatch.setattr(analysis.jev_news, "is_configured", lambda: False)
+    monkeypatch.setattr(analysis.dividends, "enabled", lambda: False)
+    monkeypatch.setattr(market_feed, "get_bars", lambda *a: {"bars": [], "source": None})
+    monkeypatch.setattr(market_feed, "get_quotes",
+                        lambda syms: {"NVDA": {"last": 100.0, "source": "yahoo_finance"}})
+    result = analysis.analyze("NVDA", capital=10_000)
+    assert (result["current_price"], result["price_source"]) == (100.0, "yahoo_finance")
 
 
 def test_d1c_a_freshness_check_alone_cannot_detect_simulated_data(monkeypatch):

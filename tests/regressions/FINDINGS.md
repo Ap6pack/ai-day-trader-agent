@@ -33,8 +33,6 @@ python -m pytest tests/regressions/ --runxfail -q    # see every real failure me
 | C1a | `check_live_buy` and `submit_order` are separate operations with no shared reservation | `test_c1a_concurrent_live_buys_cannot_exceed_the_daily_cap` | medium |
 | C1a-xproc | The same cap across OS processes — the test that distinguishes an in-process lock from a durable reservation | `test_c1a_cross_process_live_buys_cannot_exceed_the_daily_cap` | medium |
 | C1b | A buy cancelled after a partial fill drops out of the daily count | `test_c1b_a_partially_filled_then_cancelled_buy_still_counts` | medium |
-| D1a | `analyze()` drops `get_bars()`'s `source`, so nothing downstream knows the provenance | `test_d1a_analysis_result_carries_its_market_data_provenance` | high |
-| D1b | Demo prices build and send real bracket orders | `test_d1b_broker_modes_refuse_demo_sourced_prices` | high |
 | F1a | `/ws/desk` never validates `Origin`; any page reads the live account stream | `test_f1a_websocket_rejects_a_hostile_origin` | high |
 | F1b | No `Host` validation anywhere — DNS rebinding reaches every endpoint | `test_f1b_requests_for_a_foreign_host_are_refused` | high |
 | F1c | The bodyless cancel route is a CORS simple request; chained with F1a it strips a live stop-loss with no rebinding | `test_f1c_bodyless_cross_origin_cancel_is_refused` | high |
@@ -51,6 +49,8 @@ python -m pytest tests/regressions/ --runxfail -q    # see every real failure me
 | A1b | Two concurrent `start()`s orphaned a `_loop` task that no `stop()` could reach | stop/start fixes | `test_a1b_concurrent_starts_leave_no_orphan_task` |
 | E1 | Two concurrent STARTs launched two news bots; STOP killed one and reported stopped | stop/start fixes | `test_e1_concurrent_starts_launch_one_process` |
 | E2 | A failed respawn left a state no later `check()` could act on | stop/start fixes | `test_e2_a_failed_respawn_schedules_another_attempt` |
+| D1a | `analyze()` dropped the source of its prices | demo price fix | `test_d1a_analysis_result_carries_its_market_data_provenance` |
+| D1b | Demo prices built and sent real bracket orders | demo price fix | `test_d1b_broker_modes_refuse_demo_sourced_prices` |
 | T1 | Suite red: a hard-coded fixture date aged past the 24h judge window | `ca32922` | `tests/test_desk.py::test_judge_headline_age_is_measured_against_an_injected_clock` |
 | S1 | `market_clock()` shipped the API key and secret to any configured host | `df4866a` | `tests/test_alpaca.py::test_market_clock_never_sends_credentials_to_an_unapproved_host` |
 | N1 | `nan`/`inf` limits parsed fine and then never enforced | `8d282a7` | `tests/test_config_numbers.py` |

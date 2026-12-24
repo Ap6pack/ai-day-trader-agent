@@ -82,7 +82,7 @@ def decision(symbol="NVDA", rec="BUY", qty=5, conf=0.7, price=100.0):
     """An analysis result in the shape trader.analysis.analyze returns."""
     return {
         "symbol": symbol, "recommendation": rec, "signal": rec, "quantity": qty,
-        "confidence": conf, "current_price": price, "primary_strategy": "technical",
+        "confidence": conf, "current_price": price, "price_source": "alpaca", "primary_strategy": "technical",
         "reason": "Technical: +2 net indicators", "timeframe": "15Min",
         "all_signals": {"technical": {"signal": rec, "strength": conf, "reason": "t"},
                         "sentiment": {"signal": "HOLD", "strength": 0, "reason": "s"},

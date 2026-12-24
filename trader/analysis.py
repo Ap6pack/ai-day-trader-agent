@@ -147,13 +147,15 @@ def analyze(symbol: str, capital: Optional[float] = None, held: float = 0, *,
             capital_source: str = "TRADING_CAPITAL") -> Dict[str, Any]:
     symbol = symbol.upper()
     tf = timeframe()
+    price_source = "caller"
     if bars is None:
-        bars = market_feed.get_bars(symbol, tf, 300).get("bars") or []
+        feed = market_feed.get_bars(symbol, tf, 300)
+        bars, price_source = feed.get("bars") or [], feed.get("source")
     technical = technicals.technical_signal(bars)
     price = technical.get("current_price")
     if not price:
         quote = market_feed.get_quotes([symbol]).get(symbol) or {}
-        price = quote.get("last")
+        price, price_source = quote.get("last"), quote.get("source")
     sentiment = sentiment_signal(symbol, articles, judge)
     dividend = dividends.dividend_signal(symbol, price, rows=dividend_rows)
     signals = {"technical": technical, "sentiment": sentiment, "dividend": dividend}
@@ -181,6 +183,8 @@ def analyze(symbol: str, capital: Optional[float] = None, held: float = 0, *,
         "all_signals": signals,
         "technical_indicators": ind,
         "current_price": price,
+        # Who priced it (alpaca, yahoo_finance, demo): broker orders need a real source.
+        "price_source": price_source,
         "risk_parameters": risk,
         "capital": capital,
         "capital_source": capital_source,

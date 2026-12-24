@@ -18,6 +18,7 @@ LIMITS = Limits(min_confidence=0.5, max_trades_per_day=2, cooldown_minutes=30, m
 def decision(symbol="NVDA", rec="BUY", qty=5, conf=0.7, price=100.0):
     return {
         "symbol": symbol, "recommendation": rec, "quantity": qty, "confidence": conf, "current_price": price,
+        "price_source": "alpaca",
         "primary_strategy": "technical", "reason": "Technical: +2 net indicators",
         "all_signals": {"technical": {"signal": rec, "strength": conf, "reason": "t"},
                         "sentiment": {"signal": "HOLD", "strength": 0, "reason": "s"},

@@ -42,6 +42,21 @@ def demo_mode_enabled() -> bool:
     return os.getenv("DESK_DEMO_MODE", "false").strip().lower() in {"1", "true", "yes", "on"}
 
 
+# Providers whose prices may be used for a broker order. Anything else, including a
+# missing source, is refused: simulated bars carry current timestamps, so only the
+# source tells them apart from real ones.
+REAL_SOURCES = frozenset({"alpaca", "yahoo_finance"})
+
+
+def order_price_problem(source: Optional[str]) -> Optional[str]:
+    """Why prices from this source may not be used for a broker order, or None if they may."""
+    if demo_mode_enabled():
+        return "demo mode (DESK_DEMO_MODE=true) has simulated prices"
+    if source not in REAL_SOURCES:
+        return f"price source is {source or 'unknown'}, not real market data"
+    return None
+
+
 def _alpaca_credentials() -> Optional[Dict[str, str]]:
     key = os.getenv("ALPACA_API_KEY") or os.getenv("ALPACA_KEY_ID")
     secret = os.getenv("ALPACA_SECRET_KEY") or os.getenv("ALPACA_SECRET")

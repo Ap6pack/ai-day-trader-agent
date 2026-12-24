@@ -297,7 +297,8 @@ Everything streams live:
   in POSITIONS, route the ticket to it, or have the autopilot record into it.
 - **Market and account**: watchlist, ticker tape and candlestick chart (Alpaca, or
   `DESK_DEMO_MODE=true` for simulated data), news, and the Alpaca paper account's
-  equity, positions and orders (tagged bot, autopilot or manual).
+  equity, positions and orders (tagged bot, autopilot or manual). In demo mode the desk
+  and its autopilot send nothing to Alpaca; local portfolios still work.
 - **Manual ticket**: market orders to the Alpaca paper account, or a fill recorded at the
   last price in a local portfolio. Manual orders are journaled as desk orders, so the
   daily review can tell them apart from the agents'.

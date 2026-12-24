@@ -14,6 +14,7 @@ Hard limits, checked before every trade (AUTOPILOT_* in .env): minimum confidenc
 daily trade cap, per-symbol cooldown, minimum price, market open and no new buys
 within the entry cutoff before the close. Long only: SELL reduces a held position.
 The mode must match the configured Alpaca account (trader.alpaca.require_mode).
+Paper and live modes trade only on real market prices, never DESK_DEMO_MODE ones.
 In paper and live modes the autopilot closes the positions it opened
 AUTOPILOT_FLATTEN_MINUTES before the close (bracket legs are day orders). On the
 live account it only ever sells shares it bought itself, never your holdings,
@@ -186,6 +187,9 @@ class AutoTrader:
             self.portfolios.ensure_default()
             self.portfolios.get(config.portfolio)  # raises if missing
         if config.mode in BROKER_MODES:
+            if market_feed.demo_mode_enabled():
+                raise ValueError(f"Autopilot {config.mode} mode needs real prices, and demo mode "
+                                 "(DESK_DEMO_MODE=true) has simulated ones. Use signals or record mode.")
             try:
                 self.broker.require_mode(config.mode, who=f"Autopilot {config.mode} mode")
             except Exception as exc:
@@ -375,6 +379,10 @@ class AutoTrader:
             return "signals only"
         if rec == "HOLD":
             return "HOLD"
+        if config.mode in BROKER_MODES:
+            problem = market_feed.order_price_problem(result.get("price_source"))
+            if problem:
+                return problem
         if result["quantity"] < 1:
             return "quantity 0" + (" (nothing held to sell)" if rec == "SELL" else "")
         if result["confidence"] < lim.min_confidence:
