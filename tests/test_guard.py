@@ -121,6 +121,34 @@ def test_options_and_crypto_blocked_by_default(journal, tool):
     assert "disabled" in run(pre({"symbol": "AAPL"}, tool=tool), journal)
 
 
+OCO = "mcp__claude_ai_Robinhood__place_advanced_order"
+
+
+def oco(**overrides):
+    return {"symbol": "AAPL", "side": "sell", "quantity": "2",
+            "take_profit_limit_price": "210", "stop_loss_stop_price": "190", **overrides}
+
+
+def test_oco_orders_are_blocked_in_review_mode(journal):
+    assert "Review-only mode" in run(pre(oco(), tool=OCO), journal, limits=Limits(mode="review"))
+
+
+def test_oco_orders_follow_the_live_limits(journal):
+    assert "No review" in run(pre(oco(), tool=OCO), journal)
+    guard.handle(post(oco(), tool="mcp__claude_ai_Robinhood__review_advanced_order"), journal=journal, now=NOW)
+    assert run(pre(oco(), tool=OCO), journal) is None
+    assert journal.events()[0]["notional"] == 420  # the higher leg
+    assert "exceeds" in run(pre(oco(side="buy", quantity="3"), tool=OCO), journal)
+    assert "not in TRADER_ALLOWED" in run(pre(oco(), tool=OCO), journal,
+                                          limits=Limits(mode="live", allowed_symbols=frozenset({"MSFT"})))
+
+
+def test_unknown_order_tools_are_blocked_even_with_everything_enabled(journal):
+    limits = Limits(mode="live", allow_options=True, allow_crypto=True)
+    reason = run(pre(order(), tool="mcp__Robinhood__place_futures_order"), journal, limits=limits)
+    assert "does not know" in reason
+
+
 def test_non_order_tools_are_ignored(journal):
     assert run(pre({"symbols": ["AAPL"]}, tool="mcp__Robinhood__get_equity_quotes"), journal) is None
     assert journal.events() == []
@@ -174,7 +202,8 @@ def test_project_settings_register_the_guard():
     pre_matchers = [re.compile(entry["matcher"]) for entry in pre]
     post_matchers = [re.compile(entry["matcher"]) for entry in post]
     for server in ("robinhood-trading", "claude_ai_Robinhood", "Robinhood"):
-        for tool in ("place_equity_order", "place_option_order", "place_crypto_order", "exercise_option"):
+        for tool in ("place_equity_order", "place_option_order", "place_crypto_order", "place_advanced_order",
+                     "exercise_option"):
             assert any(m.search(f"mcp__{server}__{tool}") for m in pre_matchers), (server, tool)
         assert any(m.search(f"mcp__{server}__review_equity_order") for m in post_matchers), server
         assert not any(m.search(f"mcp__{server}__get_equity_quotes") for m in pre_matchers)

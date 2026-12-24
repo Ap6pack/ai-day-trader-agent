@@ -68,6 +68,20 @@ python -m trader.status
 Then ask Claude, for example: *"Scan my watchlist for day-trade setups"* or
 *"Analyze NVDA for a day trade"*. The day-trader skill guides the rest.
 
+Python 3.11 or newer is required.
+
+### Jev model version
+
+`TYPESAFE_MODEL` is pinned to `jev-1.16.0`, TypeSafe's first long-term-support release
+(supported until at least December 2028). Avoid `jev-latest` for trading: it moves to new
+releases on its own, which shifts the probabilities your `NEWSBOT_*` thresholds are set
+against. The journal records the version behind every signal. Before switching, compare:
+
+```bash
+python -m trader.newsbot replay NVDA --hours 48 --model jev-1.14.0
+python -m trader.newsbot replay NVDA --hours 48 --model jev-1.16.0
+```
+
 ## Review-only mode first
 
 `TRADER_MODE=review` is the default. In this mode the guard blocks every
@@ -89,6 +103,9 @@ order passes only if:
 - fewer than `TRADER_MAX_ORDERS_PER_DAY` orders passed today, and
 - the same symbol and side were reviewed within `TRADER_REVIEW_WINDOW_MINUTES`.
 
+The same rules cover OCO orders (`place_advanced_order`), sized at their higher leg. Any
+other `place_*` tool Robinhood adds is blocked until the guard supports it.
+
 Passing the guard does not approve an order: Claude Code still asks you. Any error in
 the guard blocks the order. The project settings also stop Claude's file tools from
 reading `.env` or editing the guard's configuration.
@@ -109,8 +126,8 @@ decisions so they are scored, but never shorted.
 
 - `NEWSBOT_EXECUTION=off` (the default) journals signals without ordering. Set it to
   `paper` to trade.
-- Order functions refuse to run unless `ALPACA_TRADING_BASE_URL` is
-  `https://paper-api.alpaca.markets` (the default). There is no live mode.
+- It trades the paper account unless you opt in to [real money](#real-money-alpaca-live).
+- A flatten that Alpaca refuses for any position is reported and retried until the close.
 - The Claude Code order guard does not see these orders; the limits live in the bot.
 - `python -m trader.newsbot replay SYMBOL --hours 24` applies the rules to recent
   headlines, never trading or journaling, for tuning thresholds.
@@ -277,7 +294,7 @@ Charts are drawn with [TradingView](https://www.tradingview.com/) Lightweight Ch
 | `python -m trader.news SYMBOL [--json] [--sample]` | Jev judgments of recent headlines |
 | `python -m trader.sizing --symbol S --side buy --price P --equity E [...]` | Max quantity and stop-loss |
 | `python -m trader.journal decide ...` / `list` / `events` / `pending` / `outcome` / `summary` | Journal |
-| `python -m trader.newsbot run` / `replay SYMBOL [--hours H]` / `flatten` | Autonomous Alpaca paper news bot |
+| `python -m trader.newsbot run` / `replay SYMBOL [--hours H] [--model M]` / `flatten` | Autonomous Alpaca paper news bot |
 | `python -m trader.autopilot score` / `review` / `run` / `check` / `cron` | Claude's scheduled runs |
 | `python -m trader.desk` | Live trading desk at http://127.0.0.1:8000/desk |
 | `python -m trader.analysis SYMBOL [--capital C] [--held N]` | Technical + sentiment + dividend analysis with sizing and risk |

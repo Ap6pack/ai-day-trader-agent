@@ -25,6 +25,10 @@ from trader.config import secret
 
 logger = logging.getLogger(__name__)
 
+# Pinned: aliases such as jev-latest move to a new release without notice, which would
+# shift the probabilities the NEWSBOT_* thresholds are set against.
+DEFAULT_MODEL = "jev-1.16.0"
+
 MAX_ARTICLES = 20
 MAX_WORKERS = 8
 REQUEST_TIMEOUT_SECONDS = 5.0
@@ -127,6 +131,10 @@ def is_configured() -> bool:
     return secret("TYPESAFE_API_KEY") is not None
 
 
+def model_name() -> str:
+    return secret("TYPESAFE_MODEL") or DEFAULT_MODEL
+
+
 def _get_client():
     global _client
     with _client_lock:
@@ -134,7 +142,7 @@ def _get_client():
             from typesafe_sdk import TypeSafeClient
             _client = TypeSafeClient(
                 api_key=secret("TYPESAFE_API_KEY"),
-                model=secret("TYPESAFE_MODEL") or "jev-latest",
+                model=model_name(),
                 timeout=REQUEST_TIMEOUT_SECONDS,
             )
         return _client
@@ -161,7 +169,9 @@ def _article_state(symbol: str, article: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _cache_key(symbol: str, article: Dict[str, Any]) -> str:
-    identity = article.get("url") or f"{article.get('title')}|{article.get('publishedAt')}"
+    # The provider's id when there is one. A URL alone is not enough: it may be
+    # empty, or a stock page shared by several stories.
+    identity = article.get("id") or f"{article.get('url')}|{article.get('title')}|{article.get('publishedAt')}"
     return f"{symbol}|{identity}"
 
 
@@ -195,6 +205,8 @@ def _judge_article(client, questions, symbol: str, article: Dict[str, Any]) -> O
         "materiality": materiality.score / 3.0,
         "event_type": event.choice,
         "event_confidence": event.confidence,
+        # The versioned model that answered, also when TYPESAFE_MODEL is an alias.
+        "model": response.model,
     }
     _judgment_cache.put(key, judgment)
     return judgment

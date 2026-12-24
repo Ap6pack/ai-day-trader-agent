@@ -152,7 +152,8 @@ You are reviewing the automated news bot (trader.newsbot). Use `python -m trader
 `python -m trader.journal list --limit 200` and `python -m trader.journal events --limit 500`.
 Newsbot decisions have a thesis starting with "[newsbot]" and mode "newsbot-off" or "newsbot-paper";
 newsbot_signal and newsbot_order events carry each signal's probabilities, relevance, materiality,
-event type, latency and why a trade was blocked.
+event type, latency, the Jev model that answered and why a trade was blocked. Never pool results from
+different Jev models: their probabilities are not comparable.
 
 Write a short Markdown report:
 1. Today and to date: signals, trades, scored hit rate and average signed return, split by event

@@ -133,3 +133,31 @@ def test_judge_headline_returns_direction_probability_mass(fake_jev):
     assert judgment["p_bullish"] == pytest.approx(0.9)
     assert judgment["p_bearish"] == pytest.approx(0.0)
     assert len(requests) == 1
+
+
+def test_model_is_pinned_unless_configured(monkeypatch):
+    monkeypatch.delenv("TYPESAFE_MODEL", raising=False)
+    assert jev_news.model_name() == jev_news.DEFAULT_MODEL
+    assert jev_news.DEFAULT_MODEL not in ("jev-latest", "jev-preview")
+    monkeypatch.setenv("TYPESAFE_MODEL", "jev-1.14.0")
+    assert jev_news.model_name() == "jev-1.14.0"
+
+
+def test_judgment_records_the_model_that_answered(fake_jev):
+    answers, _ = fake_jev
+    answers["Acme deal"] = _answers(0.95, 3.6, 2.5, "product")
+    assert jev_news.judge_headline("ACME", {"title": "Acme deal", "id": 1})["model"] == "jev-latest"
+
+
+def test_stories_sharing_a_url_are_judged_separately(fake_jev):
+    answers, requests = fake_jev
+    answers["Acme wins"] = _answers(0.95, 3.6, 2.5, "product")
+    answers["Acme sued"] = _answers(0.95, 0.2, 2.5, "regulatory_legal")
+    page = "https://x/stock/ACME/news"
+    for extra in ({}, {"id": True}):
+        jev_news.clear_cache()
+        requests.clear()
+        for i, title in enumerate(("Acme wins", "Acme sued"), start=1):
+            article = {"title": title, "url": page, **({"id": i} if extra else {})}
+            assert jev_news.judge_headline("ACME", article)["headline"] == title
+        assert len(requests) == 2

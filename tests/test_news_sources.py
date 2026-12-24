@@ -58,6 +58,7 @@ def test_alpaca_news_request_and_normalization(alpaca_keys, monkeypatch):
     assert params == {"symbols": "ACME", "start": "2026-09-28T09:00:00Z", "limit": 50, "sort": "desc"}
 
     assert articles == [{
+        "id": 1,
         "title": "Acme & Co beats estimates",
         "description": "Revenue up 20%.",
         "url": "https://example.com/acme",
