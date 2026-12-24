@@ -85,10 +85,9 @@ def fuse(signals: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
     base = primary.get("strength") or 0.0
     if primary["signal"] == "HOLD":
         confidence = base
-    elif confirming:
-        confidence = min(base + 0.1 * confirming, 0.95)
     else:
-        confidence = max(base - 0.15 * conflicting, 0.2)
+        # Both apply: agreement from one strategy must not hide a conflict from another.
+        confidence = min(max(base + 0.1 * confirming - 0.15 * conflicting, 0.2), 0.95)
     return {"signal": primary["signal"], "primary_strategy": primary_name, "primary_reason": primary["reason"],
             "confidence": round(confidence, 3), "confirming": confirming, "conflicting": conflicting}
 

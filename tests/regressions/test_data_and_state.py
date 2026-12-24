@@ -191,14 +191,6 @@ class _ReadSyncConnection:
         return getattr(self._conn, name)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="FINDING-P1: Portfolios.record_fill SELECTs cash and holdings before "
-           "SQLite's deferred transaction takes a write lock, so two concurrent fills "
-           "read the same pre-state and the later UPDATE wins - two $1,000 buys both "
-           "accepted against $1,000 of cash. Remove when the transaction opens with "
-           "BEGIN IMMEDIATE.",
-)
 def test_p1_concurrent_fills_cannot_overspend_the_cash_balance(portfolios, monkeypatch):
     """Deterministic in both directions.
 
@@ -290,17 +282,6 @@ def test_unscored_decisions_returns_rows_strictly_before_its_cutoff(journal):
     assert [r["symbol"] for r in journal.unscored_decisions(older_than=after)] == ["NVDA"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="FINDING-H1: the `pending` CLI picks today-midnight-ET as its cutoff, but "
-           "the cron runs `autopilot score` at 16:20 ET - twenty minutes AFTER the "
-           "close, when the day's closing price is already knowable. Every decision "
-           "made during the session it was meant to score is excluded and waits a "
-           "day. The defect is the caller's cutoff selection, not "
-           "unscored_decisions(older_than=...), whose semantics are pinned above. "
-           "Low severity: nothing is lost, the query has no lower bound. Remove when "
-           "`pending` covers decisions whose trading day has already closed.",
-)
 def test_h1_the_pending_command_lists_same_day_decisions_after_the_close(
     journal, monkeypatch, capsys
 ):
@@ -323,3 +304,37 @@ def test_h1_the_pending_command_lists_same_day_decisions_after_the_close(
         "`journal pending` at 16:20 ET does not list the decision made at 10:00 ET, "
         "so the after-close scoring run skips the very session it exists to score"
     )
+
+
+@pytest.mark.parametrize("now, expected", [
+    ("2026-09-28T15:59:59-04:00", "2026-09-28T00:00:00-04:00"),   # still trading
+    ("2026-09-28T16:00:00-04:00", "2026-09-28T16:00:00-04:00"),
+    ("2026-09-28T23:30:00-04:00", "2026-09-28T16:00:00-04:00"),   # already the 29th in UTC
+    ("2026-12-28T16:20:00-05:00", "2026-12-28T16:00:00-05:00"),   # winter time
+])
+def test_h1_todays_decisions_can_be_scored_only_after_the_close(now, expected):
+    from datetime import datetime
+
+    from trader.journal import scoring_cutoff
+
+    assert scoring_cutoff(datetime.fromisoformat(now)) == datetime.fromisoformat(expected)
+
+
+def test_p1_concurrent_sells_cannot_sell_the_same_shares(portfolios):
+    portfolios.create("sells", 1000.0)
+    portfolios.record_fill("sells", "AAPL", "buy", 10, 100.0)
+    accepted, rejected = [], []
+
+    def sell():
+        try:
+            accepted.append(portfolios.record_fill("sells", "AAPL", "sell", 10, 100.0))
+        except PortfolioError:
+            rejected.append(1)
+
+    threads = [threading.Thread(target=sell) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=10)
+    assert (len(accepted), len(rejected)) == (1, 3)
+    assert portfolios.get("sells")["cash"] == 1000.0 and portfolios.held("sells", "AAPL") == 0

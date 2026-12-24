@@ -158,6 +158,9 @@ class Portfolios:
         if qty <= 0 or price <= 0:
             raise PortfolioError("quantity and price must be positive")
         with closing(self._connect()) as conn, conn:
+            # Take the write lock before reading: two fills at once must not both spend
+            # the same cash or sell the same shares.
+            conn.execute("BEGIN IMMEDIATE")
             row = self._row(conn, name)
             pid, cash = row["id"], row["cash"]
             h = conn.execute("SELECT qty, avg_price FROM holdings WHERE portfolio_id = ? AND symbol = ?",
