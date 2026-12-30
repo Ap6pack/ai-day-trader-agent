@@ -45,6 +45,8 @@ All notable changes to this project will be documented in this file.
   uvicorn 0.58.0, requests 2.34.2, pytest 9.2.0, httpx 0.29.0.
 
 ### Fixed
+- The desk listed autopilot orders and calls twice after the page was opened or reloaded.
+  The order blotter now shows the price of a waiting stop order.
 - Exits no longer wait for the cooldown or the daily cap, which are limits on buys.
 - Record mode obeys its stops and targets and is flat at the close. Results from before this
   are not comparable.
