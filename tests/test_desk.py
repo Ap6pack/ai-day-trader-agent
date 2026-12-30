@@ -162,6 +162,44 @@ def test_websocket_hello_and_watch(env, journal, monkeypatch):
         assert ws.receive_json() == {"type": "pong"}
 
 
+def autopilot_buy(journal, now, order_id="bc924a55"):
+    journal.add_decision("SPCX", "buy", 149.78, thesis="[autopilot] technical: x", mode="autopilot-paper", now=now)
+    journal.log_event("autopilot_order", tool="autopilot", symbol="SPCX", side="buy", quantity=17,
+                      detail=f"paper BUY 17 SPCX order {order_id}", now=now)
+
+
+def test_an_autopilot_order_is_listed_once_when_the_page_opens(env, journal):
+    """It is in the live feed and in the journal; one from before a restart only in the journal."""
+    now = datetime.now(timezone.utc)
+    autopilot_buy(journal, now - timedelta(hours=2), "earlier1")
+    app = desk.create_app(journal=journal, background=False)
+    app.state.hub.system_event("desk started")
+    autopilot_buy(journal, now + timedelta(seconds=5))
+    for kind, message in (("decision", "SPCX: BUY 17 (55% conf) via technical"),
+                          ("order_submitted", "AUTO paper BUY 17 SPCX order bc924a55")):
+        app.state.hub.publish({"id": kind, "type": kind, "symbol": "SPCX", "level": "info", "message": message,
+                               "timestamp": (now + timedelta(seconds=5)).isoformat(timespec="seconds"), "data": {}})
+    bot_signal(journal, order=True)  # the news bot's own orders come only from the journal
+    with TestClient(app) as c, c.websocket_connect("/ws/desk") as ws:
+        events = ws.receive_json()["data"]["events"]
+    messages = [e["message"] for e in events if e["symbol"] == "SPCX"]
+    assert sum("bc924a55" in m for m in messages) == 1 and sum("earlier1" in m for m in messages) == 1
+    assert sum(e["type"] == "decision" and e["symbol"] == "SPCX" for e in events) == 2
+    assert any(e["message"].startswith("BOT BUY") for e in events)
+
+
+def test_the_blotter_gets_the_stop_price(env, monkeypatch):
+    env.setenv("ALPACA_API_KEY", "k")
+    env.setenv("ALPACA_SECRET_KEY", "s")
+    monkeypatch.setattr(desk.alpaca, "account", lambda: {"equity": "100000", "last_equity": "100000"})
+    monkeypatch.setattr(desk.alpaca, "positions", lambda: [])
+    monkeypatch.setattr(desk.alpaca, "market_clock", lambda: {})
+    monkeypatch.setattr(desk.alpaca, "orders", lambda *a, **k: [
+        {"id": "sl", "symbol": "SPCX", "side": "sell", "status": "held", "type": "stop", "stop_price": "147.12"}])
+    [order] = desk.account_snapshot()["orders"]
+    assert order["stop_price"] == 147.12 and order["limit_price"] is None
+
+
 # --- JUDGE ----------------------------------------------------------------------------
 
 

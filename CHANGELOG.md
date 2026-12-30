@@ -25,6 +25,8 @@ All notable changes to this project will be documented in this file.
   uvicorn 0.58.0, requests 2.34.2, pytest 9.2.0, httpx 0.29.0.
 
 ### Fixed
+- The desk listed autopilot orders and calls twice after the page was opened or reloaded.
+  The order blotter now shows the price of a waiting stop order.
 - Robinhood options orders were always blocked, even with `TRADER_ALLOW_OPTIONS=true`: the
   guard read stock fields, while Robinhood sends contract ids in legs. Buying to open and
   closing now work. Selling to open, rolls and exercising are blocked, because the request

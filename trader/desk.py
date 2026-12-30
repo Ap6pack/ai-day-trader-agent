@@ -45,7 +45,7 @@ from collections import deque
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 from urllib.parse import urlsplit
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
@@ -358,10 +358,25 @@ def decision_event(row: Any) -> Dict[str, Any]:
     }
 
 
-def recent_events(journal: Journal, limit: int = HISTORY_EVENTS) -> List[Dict[str, Any]]:
+def is_autopilot_row(row: Any) -> bool:
+    """An event or decision the autopilot journaled; it also streams each one live."""
+    if "kind" in row.keys():
+        return row["kind"] == autotrader.ORDER_EVENT
+    return (row["thesis"] or "").startswith(autotrader.THESIS_PREFIX)
+
+
+def recent_events(journal: Journal, limit: int = HISTORY_EVENTS,
+                  live: Iterable[Dict[str, Any]] = ()) -> List[Dict[str, Any]]:
+    """Journal history, newest first. Autopilot rows since the oldest of the live events
+    are left out: those are already among them."""
     settings = bot_settings()
-    events = [e for e in (journal_event(r, settings) for r in journal.events(limit)) if e]
-    events += [decision_event(r) for r in journal.decisions(limit)]
+    since = min((datetime.fromisoformat(e["timestamp"]) for e in live), default=None)
+
+    def streamed(row: Any) -> bool:
+        return since is not None and is_autopilot_row(row) and datetime.fromisoformat(row["ts"]) >= since
+
+    events = [e for e in (journal_event(r, settings) for r in journal.events(limit) if not streamed(r)) if e]
+    events += [decision_event(r) for r in journal.decisions(limit) if not streamed(r)]
     events.sort(key=lambda e: e["timestamp"], reverse=True)
     return events[:limit]
 
@@ -492,6 +507,7 @@ def account_snapshot() -> Dict[str, Any]:
             "id": o.get("id"), "client_order_id": o.get("client_order_id"), "symbol": o.get("symbol"),
             "side": o.get("side"), "qty": _f(o.get("qty")), "filled_qty": _f(o.get("filled_qty")),
             "filled_avg_price": _f(o.get("filled_avg_price")), "limit_price": _f(o.get("limit_price")),
+            "stop_price": _f(o.get("stop_price")),
             "type": o.get("type"), "order_class": o.get("order_class"), "status": o.get("status"),
             "submitted_at": o.get("submitted_at"),
             "origin": _origin(o.get("client_order_id")),
@@ -587,7 +603,7 @@ class Hub:
         sent = 0
         for row in rows:
             self.last_event_id = row["id"]
-            if row["kind"] == autotrader.ORDER_EVENT:
+            if is_autopilot_row(row):
                 continue  # already streamed live by the autopilot
             event = journal_event(row, settings)
             if event:
@@ -595,7 +611,7 @@ class Hub:
                 sent += 1
         for row in decisions:
             self.last_decision_id = row["id"]
-            if (row["thesis"] or "").startswith(autotrader.THESIS_PREFIX):
+            if is_autopilot_row(row):
                 continue  # the autopilot streamed its decision live
             await self.broadcast({"type": "event", "data": decision_event(row)})
             sent += 1
@@ -1005,8 +1021,9 @@ def create_app(journal: Optional[Journal] = None, background: bool = True,
         client = DeskClient(websocket)
         hub.clients.add(client)
         try:
-            events = await run_in_threadpool(recent_events, journal)
-            events = sorted(list(hub.live_events) + events, key=lambda e: e["timestamp"], reverse=True)
+            live = list(hub.live_events)
+            events = await run_in_threadpool(lambda: recent_events(journal, live=live))
+            events = sorted(live + events, key=lambda e: e["timestamp"], reverse=True)
             hello = {
                 "events": events[:HISTORY_EVENTS],
                 "newsbot": await run_in_threadpool(hub.newsbot_snapshot),

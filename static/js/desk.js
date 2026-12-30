@@ -822,7 +822,7 @@
         <td style="color:var(--amber);font-weight:700">${esc(o.symbol)}</td>
         <td class="side-${esc(o.side)}">${esc((o.side || '').toUpperCase())}</td>
         <td class="r">${o.qty ?? '—'}</td><td class="r">${o.filled_qty ?? 0}</td>
-        <td class="r">${px(o.filled_avg_price ?? o.limit_price)}</td>
+        <td class="r">${orderPrice(o)}</td>
         <td><span class="st st-${esc(o.status)}">${esc((o.status || '').toUpperCase())}</span></td>
         <td class="r">${open ? `<span class="cancel" data-id="${esc(o.id)}" title="Cancel">✕</span>` : ''}</td></tr>`;
     }).join('') : '<tr><td colspan="8" class="empty">No orders</td></tr>';
@@ -830,6 +830,13 @@
     if (snap.clock) S.clock = snap.clock;
     const now = new Set(pos.map((p) => p.symbol));
     if ([...now].some((s) => !hadPositions.has(s))) sendWatch();
+  }
+
+  // What an order filled at, or the price it waits for.
+  function orderPrice(o) {
+    const price = o.filled_avg_price ?? o.limit_price;
+    if (price === null && o.stop_price) return `<span class="muted">STOP</span> ${px(o.stop_price)}`;
+    return px(price);
   }
 
   function renderPositions(pos, summary) {
