@@ -73,10 +73,10 @@ def resume() -> Dict[str, Any]:
     return status()
 
 
-def check(what: str = "New positions") -> None:
+def check() -> None:
     now = status()
     if now["halted"]:
-        raise HaltedError(f"{what} are halted: {now['reason']}. Resume from the desk or with "
+        raise HaltedError(f"New positions are halted: {now['reason']}. Resume from the desk or with "
                           "python -m trader.halt off")
 
 

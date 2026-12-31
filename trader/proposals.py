@@ -174,7 +174,7 @@ def propose_options(store: Proposals, legs: List[Dict[str, Any]], limit: float, 
     account = account_for("alpaca")
     if account != "alpaca paper":
         raise ProposalError("Options are paper only")
-    halt.check("a new options position")
+    halt.check()
     parsed = options.make_legs(legs)
     problem = options.uncovered(parsed)
     if problem:
@@ -221,7 +221,7 @@ def approve(store: Proposals, proposal_id: int, portfolios: Portfolios, *, confi
                 raise ProposalError("; ".join(checked["problems"]))
             t = orders.normalize(p["request"])
             if t.is_buy:
-                halt.check("a new position")
+                halt.check()
             result = {"fill": portfolios.record_fill(name, t.symbol, t.side, t.qty, last, source="copilot", note=f"proposal {p['id']}")}
     except Exception as exc:
         store.move(proposal_id, "sending", "failed", {"reason": str(exc)})

@@ -51,7 +51,7 @@ class Desk:
 
     @classmethod
     def open(cls, author: str = "copilot") -> "Desk":
-        journal = Journal()
+        journal = Journal(config.desk_journal_path())
         portfolios = Portfolios(journal.path)
         portfolios.ensure_default()
         return cls(journal, portfolios, Alerts(journal.path), Proposals(journal.path), author)
@@ -379,9 +379,11 @@ def propose_options(desk: Desk, legs: Annotated[List[OptionLeg], Field(min_lengt
 @tool(acts=True)
 def create_alert(desk: Desk, symbol: Symbol, above: Annotated[Optional[float], Field(gt=0)] = None,
                  below: Annotated[Optional[float], Field(gt=0)] = None, condition: Optional[Condition] = None,
-                 timeframe: Timeframe = "15Min", note: Annotated[str, Field(max_length=200)] = "", repeat: bool = False) -> Any:
+                 timeframe: Timeframe = "15Min", note: Annotated[str, Field(max_length=200)] = "", repeat: bool = False,
+                 investigate: Annotated[bool, Field(description="Also start the desk's copilot on it when it fires")] = False) -> Any:
     """Tell the user when a price is reached or a condition turns true, while the desk runs."""
-    return desk.alerts.add(symbol, above=above, below=below, when=condition, timeframe=timeframe, note=note, repeats=repeat)
+    return desk.alerts.add(symbol, above=above, below=below, when=condition, timeframe=timeframe, note=note, repeats=repeat,
+                           investigate=investigate)
 
 
 @tool()

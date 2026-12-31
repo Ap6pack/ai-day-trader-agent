@@ -43,7 +43,8 @@ CREATE TABLE IF NOT EXISTS alerts (
     created_at TEXT NOT NULL,
     fired_at TEXT,
     fired_count INTEGER NOT NULL DEFAULT 0,
-    error TEXT
+    error TEXT,
+    investigate INTEGER NOT NULL DEFAULT 0
 );
 """
 
@@ -69,7 +70,9 @@ class Alerts:
         return conn
 
     def add(self, symbol: str, *, above: Optional[float] = None, below: Optional[float] = None,
-            when: Optional[str] = None, timeframe: str = "15Min", note: str = "", repeats: bool = False) -> Dict[str, Any]:
+            when: Optional[str] = None, timeframe: str = "15Min", note: str = "", repeats: bool = False,
+            investigate: bool = False) -> Dict[str, Any]:
+        """investigate: also have the desk's copilot look into it when it fires."""
         symbol = symbol.strip().upper()
         if not (1 <= len(symbol) <= 10 and symbol.replace(".", "").isalpha()):
             raise AlertError("Give one stock symbol, letters only")
@@ -90,10 +93,10 @@ class Alerts:
             if conn.execute("SELECT COUNT(*) FROM alerts WHERE active").fetchone()[0] >= MAX_ACTIVE:
                 raise AlertError(f"At most {MAX_ACTIVE} active alerts: delete some first")
             cur = conn.execute(
-                "INSERT INTO alerts (symbol, kind, level, expression, timeframe, note, repeats, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO alerts (symbol, kind, level, expression, timeframe, note, repeats, investigate, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (symbol, kind, None if kind == "when" else float(value), value if kind == "when" else None,
-                 timeframe if kind == "when" else None, note.strip()[:200], int(repeats), _now()))
+                 timeframe if kind == "when" else None, note.strip()[:200], int(repeats), int(investigate), _now()))
             row = conn.execute("SELECT * FROM alerts WHERE id = ?", (cur.lastrowid,)).fetchone()
         return describe(row)
 
@@ -164,7 +167,8 @@ class Alerts:
 
 def describe(row: Mapping[str, Any]) -> Dict[str, Any]:
     a = dict(row)
-    a["repeats"], a["active"], a["armed"] = bool(a["repeats"]), bool(a["active"]), bool(a["armed"])
+    for flag in ("repeats", "active", "armed", "investigate"):
+        a[flag] = bool(a[flag])
     a["what"] = f"{a['expression']} ({a['timeframe']})" if a["kind"] == "when" else f"{a['kind']} {a['level']:g}"
     return a
 

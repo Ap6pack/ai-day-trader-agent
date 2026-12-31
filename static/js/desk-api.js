@@ -67,9 +67,33 @@ const API = (() => {
     getPortfolio(name) { return request('GET', `/desk/portfolios/${encodeURIComponent(name)}`); },
     createPortfolio(name, cash) { return request('POST', '/desk/portfolios', { name, cash }); },
     deletePortfolio(name) { return request('DELETE', `/desk/portfolios/${encodeURIComponent(name)}`); },
-    submitPaperOrder(symbol, side, qty, destination = 'alpaca', confirmLive = false) {
-      return request('POST', '/desk/orders', { symbol, side, qty, destination, confirm_live: confirmLive });
+    submitOrder(ticket, destination = 'alpaca', confirmLive = false) {
+      return request('POST', '/desk/orders', { ...ticket, destination, confirm_live: confirmLive });
     },
+    previewOrder(ticket, destination) { return request('POST', '/desk/orders/preview', { ...ticket, destination }); },
     cancelOrder(id)   { return request('POST', `/desk/orders/${encodeURIComponent(id)}/cancel`); },
+
+    getStudies()      { return request('GET', '/desk/studies'); },
+    plotStudy(symbol, timeframe, expression, limit = 400) {
+      return request('POST', '/desk/studies/plot', { symbol, timeframe, expression, limit });
+    },
+    screen(body)      { return request('POST', '/desk/screen', body); },
+    backtest(body)    { return request('POST', '/desk/backtest', body); },
+    getChain(sym, expiry) {
+      return request('GET', `/desk/options/${encodeURIComponent(sym)}${expiry ? `?expiry=${encodeURIComponent(expiry)}` : ''}`);
+    },
+    analyzeOptions(body) { return request('POST', '/desk/options/analyze', body); },
+    orderOptions(legs, limit) { return request('POST', '/desk/options/order', { legs, limit }); },
+    getAlerts()       { return request('GET', '/desk/alerts'); },
+    addAlert(body)    { return request('POST', '/desk/alerts', body); },
+    deleteAlert(id)   { return request('DELETE', `/desk/alerts/${id}`); },
+    getResults(days)  { return request('GET', `/desk/performance${days ? `?days=${days}` : ''}`); },
+    scoreNow()        { return request('POST', '/desk/performance/score'); },
+    approveProposal(id, confirmLive) { return request('POST', `/desk/proposals/${id}/approve`, { confirm_live: confirmLive }); },
+    rejectProposal(id) { return request('POST', `/desk/proposals/${id}/reject`); },
+    askCopilot(text, symbol, timeframe) { return request('POST', '/desk/copilot/ask', { text, symbol, timeframe }); },
+    stopCopilot()     { return request('POST', '/desk/copilot/stop'); },
+    resetCopilot()    { return request('POST', '/desk/copilot/reset'); },
+    setHalt(halted, reason = '', close = false) { return request('POST', '/desk/halt', { halted, reason, close }); },
   };
 })();

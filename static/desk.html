@@ -28,7 +28,7 @@
       <form id="cmd-form" class="cmd">
         <span class="cmd-prompt">&gt;</span>
         <input id="cmd" autocomplete="off" spellcheck="false"
-               placeholder="Ticker or command — AAPL &lt;GO&gt;  ·  AAPL AN  ·  AAPL JG  ·  AP ON  ·  BUY 10  ·  HELP">
+               placeholder="Ticker or command — AAPL  ·  SCAN rsi(14) &lt; 30  ·  OC AAPL  ·  ALERT AAPL &gt; 200  ·  ASK why is it up?  ·  HELP">
         <button class="btn btn-go" type="submit">GO</button>
       </form>
       <div class="top-stats">
@@ -49,9 +49,23 @@
       </div>
     </header>
 
-    <div class="tape" id="tape"><div class="tape-track" id="tape-track"></div></div>
+    <nav class="tabs" aria-label="Workspaces">
+      <div id="ws-tabs" role="tablist">
+        <button role="tab" data-ws="desk" class="on">DESK</button>
+        <button role="tab" data-ws="scan">SCANNER</button>
+        <button role="tab" data-ws="test">BACKTEST</button>
+        <button role="tab" data-ws="options">OPTIONS</button>
+        <button role="tab" data-ws="alerts">ALERTS <b id="n-alerts" hidden></b></button>
+        <button role="tab" data-ws="results">RESULTS</button>
+      </div>
+      <div class="tape" id="tape"><div class="tape-track" id="tape-track"></div></div>
+      <button id="halt-btn" class="btn btn-halt" title="Stop every new position, by every agent and by hand. Exits still work.">HALT TRADING</button>
+      <button id="cp-toggle" class="btn btn-amber" aria-expanded="false">COPILOT <b id="n-proposals" hidden></b></button>
+    </nav>
+    <div class="halt-bar" id="halt-bar" hidden role="alert"></div>
 
-    <main class="grid">
+    <div class="stage">
+    <main class="grid ws" data-ws="desk">
 
       <!-- Watchlist -->
       <section class="panel p-watch">
@@ -74,8 +88,8 @@
           <span class="ph-sub r" id="pos-upl"></span></div>
         <div class="pb scroll">
           <table class="tbl">
-            <thead><tr><th>SYM</th><th class="r">QTY</th><th class="r">AVG</th><th class="r">LAST</th><th class="r">U P&amp;L</th><th class="r">%</th></tr></thead>
-            <tbody id="pos-body"><tr><td colspan="6" class="empty">—</td></tr></tbody>
+            <thead><tr><th>SYM</th><th class="r">QTY</th><th class="r">AVG</th><th class="r">LAST</th><th class="r">U P&amp;L</th><th class="r">%</th><th></th></tr></thead>
+            <tbody id="pos-body"><tr><td colspan="7" class="empty">—</td></tr></tbody>
           </table>
         </div>
       </section>
@@ -99,6 +113,8 @@
               <button data-ind="vwap">VWAP</button>
               <button data-ind="levels" class="on" title="Bot entry / stop / target levels">LEVELS</button>
             </div>
+            <form id="study-form" class="study-form"><input id="study-input" spellcheck="false" aria-label="Plot a study"
+              placeholder="ƒ plot a study: ema(close, 50)" title="Any study or condition. Conditions mark the bars where they are true. Empty clears it."></form>
             <button class="btn btn-amber" id="analyze-btn" title="Technical (RSI, MACD, moving averages) + Jev sentiment + dividend, with size, stop/target and risk">ANALYZE</button>
             <button class="btn btn-ghost" id="judge-btn" title="Jev judges this symbol's recent headlines with the news bot's rules">JUDGE</button>
           </div>
@@ -158,8 +174,18 @@
           </div>
           <label>SYMBOL <input id="tk-sym" maxlength="10" spellcheck="false" required></label>
           <label>QTY <input id="tk-qty" type="number" min="1" step="1" value="1" required></label>
-          <label class="wide">ROUTE TO <select id="tk-dest"><option value="alpaca">Alpaca account</option></select></label>
-          <div class="tk-est">EST <b id="tk-est">—</b></div>
+          <label>TYPE <select id="tk-type"><option value="market">Market</option><option value="limit">Limit</option>
+            <option value="stop">Stop</option><option value="stop_limit">Stop limit</option><option value="trailing_stop">Trailing stop</option></select></label>
+          <label class="two">ROUTE TO <select id="tk-dest"><option value="alpaca">Alpaca account</option></select></label>
+          <label data-for="broker">TIME <select id="tk-tif"><option value="day">Day</option><option value="gtc">GTC</option><option value="opg">At open</option>
+            <option value="cls">At close</option><option value="ioc">IOC</option><option value="fok">FOK</option></select></label>
+          <label data-for="limit stop_limit">LIMIT <input id="tk-limit" type="number" min="0" step="any"></label>
+          <label data-for="stop stop_limit">STOP <input id="tk-stop" type="number" min="0" step="any"></label>
+          <label data-for="trailing_stop">TRAIL % <input id="tk-trail" type="number" min="0" max="50" step="any"></label>
+          <label data-for="exits">TARGET <input id="tk-tp" type="number" min="0" step="any" placeholder="optional"></label>
+          <label data-for="exits">STOP LOSS <input id="tk-sl" type="number" min="0" step="any" placeholder="optional"></label>
+          <label data-for="limit" class="check"><input id="tk-ext" type="checkbox"> EXT. HOURS</label>
+          <div class="tk-est" id="tk-est" aria-live="polite">—</div>
           <button class="btn btn-buy" id="tk-submit" type="submit">SEND BUY</button>
           <div class="tk-msg" id="tk-msg"></div>
         </form>
@@ -200,6 +226,125 @@
       </section>
 
     </main>
+
+    <!-- Scanner -->
+    <section class="ws bench" data-ws="scan" hidden>
+      <div class="panel">
+        <div class="ph"><h2>SCANNER</h2><span class="ph-sub">Which stocks meet a condition on their last completed bar</span></div>
+        <form class="pb form" id="scan-form">
+          <label class="wide">CONDITION <textarea id="scan-cond" rows="2" spellcheck="false" required></textarea></label>
+          <label>EXAMPLE <select id="scan-preset"></select></label>
+          <label>UNIVERSE <select id="scan-uni"><option value="in_play">In play today + watchlist</option><option value="watchlist">My watchlist</option><option value="liquid">Liquid (about 100)</option></select></label>
+          <label>BARS <select id="scan-tf" class="tf"></select></label>
+          <label>EXTRA COLUMNS <input id="scan-cols" spellcheck="false" placeholder="adx(14); close / vwap - 1"></label>
+          <div class="row wide"><button class="btn btn-amber" id="scan-go">SCAN</button>
+            <button class="btn btn-ghost" type="button" id="scan-test">BACKTEST THIS</button>
+            <label class="check"><input type="checkbox" id="scan-auto"> Repeat every minute</label>
+            <span class="muted" id="scan-note" role="status"></span></div>
+        </form>
+        <div class="pb scroll grow"><table class="tbl" id="scan-table"></table></div>
+      </div>
+      <aside class="panel lang"></aside>
+    </section>
+
+    <!-- Backtest -->
+    <section class="ws bench bench-test" data-ws="test" hidden>
+      <div class="panel">
+        <div class="ph"><h2>RULE</h2></div>
+        <form class="pb scroll form form-2" id="bt-form">
+          <label class="wide">START FROM <select id="bt-preset"></select></label>
+          <label class="wide">BUY WHEN <textarea id="bt-entry" rows="3" spellcheck="false" required></textarea></label>
+          <label class="wide">SELL WHEN (OPTIONAL) <textarea id="bt-exit" rows="2" spellcheck="false"></textarea></label>
+          <label>SIDE <select id="bt-side"><option value="long">Long</option><option value="short">Short</option></select></label>
+          <label>BARS <select id="bt-tf" class="tf"></select></label>
+          <label>STOP (ATR) <input id="bt-stop" type="number" step="any" min="0" placeholder="none"></label>
+          <label>TARGET (ATR) <input id="bt-target" type="number" step="any" min="0" placeholder="none"></label>
+          <label>TRAIL (ATR) <input id="bt-trail" type="number" step="any" min="0" placeholder="none"></label>
+          <label>MAX BARS HELD <input id="bt-max" type="number" step="1" min="1" placeholder="no limit"></label>
+          <label>DAYS OF HISTORY <input id="bt-days" type="number" step="1" min="2" placeholder="all there is"></label>
+          <label>COST, EACH WAY (BPS) <input id="bt-slip" type="number" step="any" min="0" value="3"></label>
+          <label class="wide">SYMBOLS <input id="bt-syms" spellcheck="false" placeholder="26 liquid names"></label>
+          <label class="check wide"><input type="checkbox" id="bt-day" checked> Day trade: out before the close</label>
+          <button class="btn btn-amber wide" id="bt-go">RUN BACKTEST</button>
+          <button class="btn btn-ghost wide" type="button" id="bt-sweep" title="Tries 12 stop and target settings on the first 70% of the days, then tests the best one on the rest">TRY 12 STOPS AND TARGETS</button>
+          <div class="wide muted small">Signals on completed bars, fills at the next open, stops assumed to come before targets.</div>
+        </form>
+      </div>
+      <div class="panel">
+        <div class="ph"><h2>RESULT</h2><span class="ph-sub" id="bt-sub"></span></div>
+        <div class="pb scroll grow" id="bt-out"><div class="empty">Choose a rule and press RUN BACKTEST.</div></div>
+      </div>
+      <aside class="panel lang"></aside>
+    </section>
+
+    <!-- Options -->
+    <section class="ws bench bench-opt" data-ws="options" hidden>
+      <div class="panel">
+        <div class="ph"><h2>OPTION CHAIN</h2>
+          <form id="oc-form" class="row"><input id="oc-sym" maxlength="10" spellcheck="false" aria-label="Symbol" size="7">
+            <select id="oc-exp" aria-label="Expiry"></select><button class="btn btn-ghost btn-xs">LOAD</button></form>
+          <span class="ph-sub r" id="oc-sub"></span></div>
+        <div class="pb scroll grow"><table class="tbl tbl-chain" id="oc-table"></table></div>
+      </div>
+      <div class="panel">
+        <div class="ph"><h2>POSITION</h2><span class="ph-sub">Click a bid to sell it, an ask to buy it</span></div>
+        <div class="pb scroll grow">
+          <form class="form form-4" id="ob-form">
+            <label class="two">STRATEGY <select id="ob-strategy"></select></label>
+            <label>QTY <input id="ob-qty" type="number" min="1" max="100" value="1"></label>
+            <label>SHORT DELTA <input id="ob-delta" type="number" min="0.05" max="0.5" step="0.05" value="0.3"></label>
+            <div class="row wide"><button class="btn btn-amber" id="ob-go">BUILD</button><button class="btn btn-ghost" type="button" id="ob-clear">CLEAR</button><span class="muted" id="ob-note" role="status"></span></div>
+          </form>
+          <div id="ob-legs"></div>
+          <div id="ob-out"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Alerts -->
+    <section class="ws bench" data-ws="alerts" hidden>
+      <div class="panel">
+        <div class="ph"><h2>ALERTS</h2><span class="ph-sub">Checked while the desk runs</span>
+          <button class="btn btn-ghost btn-xs" id="al-notify" type="button" hidden>TURN ON BROWSER NOTIFICATIONS</button></div>
+        <form class="pb form" id="al-form">
+          <label>SYMBOL <input id="al-sym" maxlength="10" spellcheck="false" required></label>
+          <label>WHEN <select id="al-kind"><option value="above">Price reaches or rises above</option><option value="below">Price reaches or falls below</option><option value="when">A condition turns true</option></select></label>
+          <label class="two">PRICE OR CONDITION <input id="al-value" spellcheck="false" required></label>
+          <label data-kind="when" hidden>BARS <select id="al-tf" class="tf"></select></label>
+          <label>NOTE <input id="al-note" maxlength="200"></label>
+          <div class="row wide"><button class="btn btn-amber">ADD ALERT</button>
+            <label class="check"><input type="checkbox" id="al-repeat"> Keep it on after it fires</label>
+            <label class="check"><input type="checkbox" id="al-ask"> Have the copilot look into it</label></div>
+        </form>
+        <div class="pb scroll grow"><table class="tbl" id="al-table"></table></div>
+      </div>
+      <aside class="panel lang"></aside>
+    </section>
+
+    <!-- Results -->
+    <section class="ws bench bench-one" data-ws="results" hidden>
+      <div class="panel">
+        <div class="ph"><h2>RESULTS BY AGENT</h2>
+          <select id="rs-days" class="ph-select" aria-label="Period"><option value="7">Last 7 days</option><option value="30">Last 30 days</option><option value="90">Last 90 days</option><option value="" selected>Everything</option></select>
+          <button class="btn btn-ghost btn-xs" id="rs-score" type="button" title="Finished trading days are scored on their own every half hour">SCORE NOW</button>
+          <span class="ph-sub" id="rs-sub" role="status"></span></div>
+        <div class="pb scroll grow" id="rs-out"></div>
+      </div>
+    </section>
+
+    <!-- Copilot -->
+    <aside class="panel copilot" id="copilot" hidden aria-label="Copilot">
+      <div class="ph"><h2>COPILOT</h2><span class="ph-sub" id="cp-sub"></span>
+        <button class="btn btn-ghost btn-xs" id="cp-new" type="button" title="Forget this conversation and start a new one">NEW</button>
+        <button class="btn btn-ghost btn-xs" id="cp-close" type="button" aria-label="Close the copilot">✕</button></div>
+      <div id="cp-proposals" class="cp-proposals scroll"></div>
+      <div id="cp-log" class="pb scroll grow" aria-live="polite"></div>
+      <form id="cp-form" class="cp-form">
+        <textarea id="cp-text" rows="2" maxlength="4000" placeholder="Ask, or give it a job"></textarea>
+        <button class="btn btn-amber" id="cp-send">ASK</button>
+      </form>
+    </aside>
+    </div>
   </div>
 
   <div id="help" class="modal" hidden>
@@ -214,6 +359,11 @@
         <tr><td><kbd>ADD TSLA</kbd> / <kbd>DEL TSLA</kbd></td><td>Add / remove from watchlist</td></tr>
         <tr><td><kbd>BUY 10</kbd> / <kbd>SELL 10</kbd></td><td>Pre-fill the manual ticket for the loaded symbol</td></tr>
         <tr><td><kbd>BOT</kbd> / <kbd>BOT PAUSE</kbd> / <kbd>BOT RESUME</kbd></td><td>Show the news bot tab / pause or resume its trading (the bot itself runs on its own: python -m trader.newsbot run)</td></tr>
+        <tr><td><kbd>SCAN rsi(14) &lt; 30</kbd></td><td>Scan for a condition. <kbd>SCAN</kbd> alone opens the scanner</td></tr>
+        <tr><td><kbd>BT</kbd> / <kbd>OC AAPL</kbd> / <kbd>PERF</kbd></td><td>Backtest / option chain / results</td></tr>
+        <tr><td><kbd>ALERT AAPL &gt; 200</kbd></td><td>Price alert</td></tr>
+        <tr><td><kbd>ASK why is it up?</kbd></td><td>Ask the copilot</td></tr>
+        <tr><td><kbd>HALT</kbd> / <kbd>UNHALT</kbd></td><td>Stop every new position / allow them again</td></tr>
         <tr><td><kbd>1M 5M 15M 1H 1D</kbd></td><td>Chart timeframe</td></tr>
         <tr><td><kbd>/</kbd></td><td>Focus the command line from anywhere</td></tr>
         <tr><td><kbd>&uarr;</kbd> <kbd>&darr;</kbd></td><td>Move through the watchlist</td></tr>
@@ -226,5 +376,6 @@
   <script src="/static/vendor/lightweight-charts/lightweight-charts.standalone.production.js"></script>
   <script src="/static/js/desk-api.js"></script>
   <script src="/static/js/desk.js"></script>
+  <script src="/static/js/workbench.js"></script>
 </body>
 </html>

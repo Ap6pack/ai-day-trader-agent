@@ -15,12 +15,15 @@ Long only: a sell may not exceed the shares held and not already offered for sal
 
 from __future__ import annotations
 
+import logging
 import math
 import uuid
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
 from trader import alpaca, halt
+
+logger = logging.getLogger("trader.orders")
 
 TYPES = ("market", "limit", "stop", "stop_limit", "trailing_stop")
 TIFS = ("day", "gtc", "opg", "cls", "ioc", "fok")
@@ -143,7 +146,8 @@ def assess(t: Ticket, *, last: Optional[float], held: float = 0.0, offered: floa
     """Everything preview() says, from facts already fetched. Pure, so it is easy to test."""
     problems, warnings = _shape_problems(t), []
     if not last:
-        problems.append(f"No current price for {t.symbol}")
+        # A missing price must not keep anyone in a position.
+        (problems if t.is_buy else warnings).append(f"No current price for {t.symbol}")
         last = None
     # The price it most likely fills at, and the worst price it can cost.
     entry = {"limit": t.limit_price, "stop": t.stop_price, "stop_limit": t.limit_price}.get(t.type) or last
@@ -235,8 +239,13 @@ def preview(raw: Dict[str, Any], quote: Optional[Dict[str, Any]] = None) -> Dict
     mode = alpaca.account_mode()
     account = alpaca.account()
     held = max(0.0, alpaca._held_qty(t.symbol))
+    try:
+        last: Optional[float] = alpaca.latest_price(t.symbol)
+    except Exception as exc:
+        logger.warning("No price for %s: %s", t.symbol, exc)
+        last = None
     return assess(
-        t, last=alpaca.latest_price(t.symbol), held=held, offered=_offered(t.symbol) if not t.is_buy and held else 0.0,
+        t, last=last, held=held, offered=_offered(t.symbol) if not t.is_buy and held else 0.0,
         equity=float(account.get("equity") or 0) or None, cash=float(account["cash"]) if account.get("cash") else None,
         mode=mode, market_open=bool(alpaca.market_clock().get("is_open")), quote=quote)
 
