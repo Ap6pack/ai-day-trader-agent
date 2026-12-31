@@ -130,7 +130,10 @@ def browser_refusal(path: str, headers: Headers) -> "Optional[Tuple[int, str]]":
 class DeskAccess:
     """ASGI middleware: refuses other websites when there is no DESK_TOKEN, and never lets
     a page put the desk in a frame. With a token these checks are not needed, since another
-    site cannot know it, and they would break desks behind a reverse proxy."""
+    site cannot know it, and they would break desks behind a reverse proxy.
+
+    Browsers must also ask before they reuse a saved file. Otherwise, after an update, they
+    show the new page with old styles and scripts, and buttons such as HALT do nothing."""
 
     def __init__(self, app: Any) -> None:
         self.app = app
@@ -144,14 +147,15 @@ class DeskAccess:
         if refusal:
             return await JSONResponse({"detail": refusal[1]}, status_code=refusal[0])(scope, receive, send)
 
-        async def send_unframed(message: Any) -> None:
+        async def send_with_headers(message: Any) -> None:
             if message["type"] == "http.response.start":
                 headers = MutableHeaders(scope=message)
                 headers["X-Frame-Options"] = "DENY"
                 headers["Content-Security-Policy"] = "frame-ancestors 'none'"
+                headers.setdefault("Cache-Control", "no-cache")
             await send(message)
 
-        await self.app(scope, receive, send_unframed)
+        await self.app(scope, receive, send_with_headers)
 
 
 def default_watchlist() -> List[str]:

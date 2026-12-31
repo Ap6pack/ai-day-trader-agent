@@ -52,6 +52,9 @@ All notable changes to this project will be documented in this file.
   uvicorn 0.58.0, requests 2.34.2, pytest 9.2.0, httpx 0.29.0.
 
 ### Fixed
+- After an update, the browser could show the new desk with old styles and scripts. The layout
+  broke and HALT TRADING did nothing. Browsers now check for a new version each time. Press
+  Ctrl+Shift+R (Cmd+Shift+R on a Mac) once after this update.
 - The desk listed autopilot orders and calls twice after the page was opened or reloaded.
   The order blotter now shows the price of a waiting stop order.
 - Exits no longer wait for the cooldown or the daily cap, which are limits on buys.
