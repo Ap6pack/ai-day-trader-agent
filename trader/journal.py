@@ -101,6 +101,11 @@ def _iso(dt: datetime) -> str:
     return dt.astimezone(timezone.utc).isoformat(timespec="seconds")
 
 
+def _day_start(now: Optional[datetime]) -> str:
+    """The last midnight US/Eastern, as stored."""
+    return _iso((now or _now()).astimezone(MARKET_TZ).replace(hour=0, minute=0, second=0, microsecond=0))
+
+
 class Journal:
     def __init__(self, path: Optional[Path] = None) -> None:
         self.path = Path(path) if path else config.journal_path()
@@ -161,14 +166,19 @@ class Journal:
 
     def count_events_today(self, kind: str, now: Optional[datetime] = None, side: Optional[str] = None) -> int:
         """Events of this kind (and side, if given) since midnight US/Eastern."""
-        now = now or _now()
-        local_midnight = now.astimezone(MARKET_TZ).replace(hour=0, minute=0, second=0, microsecond=0)
         with closing(self._connect()) as conn:
             row = conn.execute(
                 "SELECT COUNT(*) FROM events WHERE kind = ? AND ts >= ? AND (? IS NULL OR side = ?)",
-                (kind, _iso(local_midnight), side, side),
+                (kind, _day_start(now), side, side),
             ).fetchone()
         return int(row[0])
+
+    def sum_today(self, kind: str, field: str, now: Optional[datetime] = None) -> float:
+        """Total of one number in the payload of today's events of this kind."""
+        with closing(self._connect()) as conn:
+            total = conn.execute("SELECT SUM(json_extract(payload, '$.' || ?)) FROM events WHERE kind = ? AND ts >= ?",
+                                 (field, kind, _day_start(now))).fetchone()[0]
+        return float(total or 0.0)
 
     def last_event_for_symbol(self, kind: str, symbol: str) -> Optional[sqlite3.Row]:
         with closing(self._connect()) as conn:
