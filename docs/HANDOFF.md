@@ -78,25 +78,29 @@ probabilities. Alpaca's news publishers have changed as well.
 
 - **Compare:** `relevance`, `materiality`, `p_bullish` and `p_bearish` per headline, and how many
   headlines pass each threshold.
-- **Compared on 31 December 2026:** 860 headlines from 30 days, 24 large stocks, both versions.
+- **Compared on 31 December 2026:** the same headlines through both versions, up to 50 per stock
+  from the last 30 days. Two groups: 24 large stocks (860 headlines), and 28 stocks from the
+  news bot's own AUTO lists (233).
 
-  | | 1.14.0 | 1.16.0 | Mean shift |
-  |---|---|---|---|
-  | `relevance` ≥ 0.8 | 766 | 640 | -0.10 |
-  | `materiality` ≥ 0.6 | 157 | 65 | -0.10 |
-  | `p_bullish` ≥ 0.75 | 371 | 205 | -0.14 |
-  | `p_bearish` ≥ 0.75 | 207 | 185 | -0.03 |
-  | All rules: buy / bearish | 69 / 65 | 27 / 28 | |
+  | Headlines that pass | Large, 1.14.0 | Large, 1.16.0 | AUTO, 1.14.0 | AUTO, 1.16.0 |
+  |---|---|---|---|---|
+  | `relevance` ≥ 0.8 | 766 | 640 | 129 | 107 |
+  | `materiality` ≥ 0.6 | 157 | 65 | 65 | 33 |
+  | `p_bullish` ≥ 0.75 | 371 | 205 | 100 | 70 |
+  | `p_bearish` ≥ 0.75 | 207 | 185 | 51 | 41 |
+  | All rules: buy / bearish | 69 / 65 | 27 / 28 | 13 / 17 | 8 / 9 |
 
-  Asking 1.16.0 the same 111 headlines twice moved each number by 0.005 or less on average, so
-  the shift is real. On 1.16.0 today's settings give about 40% of the signals they gave before.
-- **Recommended:** `NEWSBOT_MIN_MATERIALITY=0.5`, the rest unchanged. That gives 59 / 52. A cut-off
-  of 0.47 (95% range 0.45 to 0.49) passes as many headlines as 0.6 did on 1.14.0. With
-  materiality at 0.5, moving `NEWSBOT_MIN_PROBABILITY` from 0.65 to 0.85 only changes that from
-  62 / 53 to 54 / 49, so it can stay.
-- **What this does not show:** that more signals make money. It only makes the bot as selective as
-  it was. The bot already runs with `NEWSBOT_EXECUTION=paper`: if you
-  change it, start counting the days of item 6 from then.
+  Materiality is about 0.10 lower on 1.16.0 in both groups. Asking 1.16.0 the same 111 headlines
+  twice moved it by 0.01 (median) and never more than 0.05, so the shift is real.
+- **Recommended:** `NEWSBOT_MIN_MATERIALITY=0.5`, the rest unchanged. The cut-off that passes as
+  many headlines as 0.6 did on 1.14.0 is 0.47 in both groups (95% range 0.44 to 0.49); 0.5 is that,
+  rounded up to stay careful. It gives 59 / 52 and 14 / 11. With it, moving
+  `NEWSBOT_MIN_RELEVANCE` from 0.5 to 0.9, or `NEWSBOT_MIN_PROBABILITY` from 0.65 to 0.85, changes
+  little, so they can stay.
+- **What this does not show:** that more signals make money. It only brings the number of signals
+  back near what it was, mostly for the same headlines (91 of 134 for the large stocks). The bot
+  already runs with `NEWSBOT_EXECUTION=paper`: if you change it, start counting the days of item 6
+  from then.
 - **Done when:** the owner has kept or changed the thresholds in `.env`, and `PLAN.md` says so.
   Do not tune them on a handful of headlines: that fits luck.
 
@@ -115,6 +119,11 @@ market hours:
 - [x] Stopping the desk while an order is open, then starting it again.
 - [x] With `DESK_STREAM_SYMBOLS=30`, the desk's event log says "Prices are streaming from Alpaca",
       prices move more often than every two seconds, and the news bot stays connected.
+      Bids and asks of busy symbols moved every 0.25 seconds. Last prices changed 1 to 22 times in
+      45 seconds, because the free feed carries few trades.
+
+Right after a sale, Alpaca's lists disagree for about half a second. The desk may then refuse the next
+sell with "already in open sell orders". Trying again works.
 
 **Done when** all pass. Write any difference up as a finding, with a test.
 
