@@ -157,7 +157,7 @@ class CopilotDesk:
     """The copilot on its own thread, one question at a time. Alerts can queue a few more."""
 
     def __init__(self, desk: tools.Desk, send: Callable[[Dict[str, Any]], None]) -> None:
-        self.bot = copilot.Copilot(desk)
+        self.bot = copilot.Copilot(desk, memory=copilot.Memory(desk.journal.path))
         self.send = send
         self._jobs: "queue.Queue[Any]" = queue.Queue(maxsize=6)
         self._waiting = 0

@@ -9,6 +9,9 @@ person approves in the desk (trader.proposals). It has no tool that sends an ord
 The loop runs here rather than in a hosted agent because its tools use this machine's
 broker keys and journal, and because every trade waits for a person.
 
+In the desk the conversation is kept in the journal database, so it survives a restart, until
+NEW erases it. A question asked from the terminal starts fresh and leaves that one alone.
+
 Needs Claude API access: `ant auth login`, or ANTHROPIC_API_KEY in .env. Settings:
 COPILOT_MODEL, COPILOT_EFFORT (low, medium, high, xhigh, max) and COPILOT_MAX_USD_PER_DAY
 (default 5). Without access the rest of the desk works as before.
@@ -17,14 +20,18 @@ COPILOT_MODEL, COPILOT_EFFORT (low, medium, high, xhigh, max) and COPILOT_MAX_US
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import logging
 import os
+import sqlite3
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 from trader import config, halt, market_feed, studies, tools
@@ -120,6 +127,42 @@ def replayable(content: List[Any]) -> List[Any]:
     return [b for i, b in enumerate(content) if i > last or b.type not in ("thinking", "redacted_thinking", "tool_use")]
 
 
+def as_sent(block: Any) -> Dict[str, Any]:
+    """A block of Claude's answer exactly as the SDK sends it back, for json.dumps to store."""
+    return block.model_dump(mode="json", by_alias=True, exclude_unset=True, exclude=getattr(block, "__api_exclude__", None))
+
+
+def without_reasoning(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The conversation without Claude's private reasoning. What was said, called and found stays."""
+    out = []
+    for m in messages:
+        content = [b for b in m["content"] if b["type"] not in ("thinking", "redacted_thinking")]
+        if content:
+            out.append({**m, "content": content})
+    return out
+
+
+class Memory:
+    """The desk's one conversation, in the journal database."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = Path(path)
+        with closing(sqlite3.connect(self.path, timeout=5)) as conn, conn:
+            conn.execute("CREATE TABLE IF NOT EXISTS copilot_memory (id INTEGER PRIMARY KEY CHECK (id = 1), "
+                         "saved_at TEXT NOT NULL, state TEXT NOT NULL)")
+
+    def load(self) -> Optional[Dict[str, Any]]:
+        with closing(sqlite3.connect(self.path, timeout=5)) as conn:
+            row = conn.execute("SELECT state FROM copilot_memory").fetchone()
+        return json.loads(row[0]) if row else None
+
+    def save(self, state: Dict[str, Any]) -> None:
+        text = json.dumps(state, default=as_sent)
+        with closing(sqlite3.connect(self.path, timeout=5)) as conn, conn:
+            conn.execute("INSERT OR REPLACE INTO copilot_memory VALUES (1, ?, ?)",
+                         (datetime.now(timezone.utc).isoformat(timespec="seconds"), text))
+
+
 class Busy(RuntimeError):
     pass
 
@@ -129,14 +172,17 @@ class Stopped(RuntimeError):
 
 
 class Copilot:
-    """One conversation. ask() blocks until the answer is complete, and reports progress to emit."""
+    """One conversation. ask() blocks until the answer is complete, and reports progress to emit.
+    With a memory it carries on where the last one stopped."""
 
-    def __init__(self, desk: tools.Desk, client: Any = None) -> None:
+    def __init__(self, desk: tools.Desk, client: Any = None, memory: Optional[Memory] = None) -> None:
         self.desk = desk
         self._client = client
+        self.memory = memory
         self._busy = threading.Lock()
         self._cancel = threading.Event()
         self._new()
+        self._recall()
 
     def _new(self) -> None:
         # Only ever appended to: Claude's reasoning is tied to the exact conversation before it.
@@ -147,6 +193,43 @@ class Copilot:
         self.tools = [{"name": t.name, "description": t.description, "input_schema": t.schema, "eager_input_streaming": True}
                       for t in tools.TOOLS.values()]
 
+    def _instructions(self) -> str:
+        """Changes when an update of the desk changes the instructions or a tool."""
+        return hashlib.sha256(json.dumps([self.system, self.tools]).encode()).hexdigest()
+
+    def _recall(self) -> None:
+        if self.memory is None:
+            return
+        try:
+            saved = self.memory.load()
+            if not saved:
+                return
+            messages, transcript, spent = saved["messages"], saved["transcript"], float(saved["spent"])
+            if saved["instructions"] != self._instructions():
+                # Claude's reasoning is signed for the instructions and tools it was written under,
+                # and the API refuses it under any others.
+                messages = without_reasoning(messages)
+            if saved["answering"] and transcript:
+                entry = transcript[-1]
+                entry["error"] = "The desk stopped before this answer was finished"
+                for step in entry["steps"]:
+                    if step.get("status") == "running":
+                        step["status"] = "failed"
+        except Exception:
+            logger.exception("The saved copilot conversation could not be read: starting a new one")
+            return
+        self.messages, self.transcript, self.spent = messages, transcript, spent
+
+    def _remember(self, answering: bool = False) -> None:
+        """Keep the conversation as it stands. A failure costs the memory, never the answer."""
+        if self.memory is None:
+            return
+        try:
+            self.memory.save({"instructions": self._instructions(), "messages": self.messages, "transcript": self.transcript,
+                              "spent": self.spent, "answering": answering})
+        except Exception:
+            logger.exception("The copilot conversation was not saved")
+
     @property
     def busy(self) -> bool:
         return self._busy.locked()
@@ -156,6 +239,7 @@ class Copilot:
             raise Busy("The copilot is still answering: stop it first")
         try:
             self._new()
+            self._remember()
         finally:
             self._busy.release()
 
@@ -198,6 +282,7 @@ class Copilot:
             except Exception as exc:
                 entry["error"] = self._explain(exc)
                 emit({"type": "error", "text": entry["error"]})
+            self._remember()
             emit({"type": "done", "cost_usd": round(self.spent, 4)})
             return entry["text"] or entry.get("error", "")
         finally:
@@ -216,6 +301,9 @@ class Copilot:
             return f"Claude does not know the model {model()} (COPILOT_MODEL)"
         if isinstance(exc, anthropic.RateLimitError):
             return "Claude's rate limit was reached. Try again in a minute"
+        if isinstance(exc, anthropic.BadRequestError):
+            # Sending the same conversation again fails the same way, after a restart too.
+            return f"Claude did not accept the request: {exc.message}. If it happens again, press NEW for a fresh conversation"
         if isinstance(exc, anthropic.APIStatusError):
             return f"Claude API error {exc.status_code}: {exc.message}"
         if isinstance(exc, anthropic.APIConnectionError):
@@ -237,6 +325,7 @@ class Copilot:
         self.messages.append({"role": "user", "content": [
             {"type": "text", "text": self._situation(context)}, {"type": "text", "text": text}]})
         for _ in range(MAX_ROUNDS):
+            self._remember(answering=True)
             if self.spent_today() >= daily_limit():
                 raise RuntimeError(f"Today's limit of ${daily_limit():.2f} is used up (COPILOT_MAX_USD_PER_DAY)")
             response = self._request(entry, emit)

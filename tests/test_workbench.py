@@ -5,7 +5,7 @@ import time
 import pytest
 from fastapi.testclient import TestClient
 
-from trader import alpaca, desk, halt, market_feed, proposals, workbench
+from trader import alpaca, copilot, desk, halt, market_feed, proposals, workbench
 from trader.journal import Journal
 
 from tests.test_desk import fake_account
@@ -124,6 +124,16 @@ def test_the_copilot_answers_over_the_socket(demo):
         assert demo.post("/api/desk/copilot/reset").status_code == 409
         assert ws.receive_json() == {"type": "copilot", "data": {"type": "text", "text": "How is NVDA"}}
         assert ws.receive_json()["data"] == {"type": "done"}
+
+
+def test_the_page_shows_the_conversation_from_before_a_restart(demo, journal):
+    bot = demo.bench.copilot.bot
+    bot.transcript += [{"role": "user", "text": "How is NVDA?"}, {"role": "assistant", "text": "Up.", "steps": []}]
+    bot._remember()
+    with TestClient(desk.create_app(journal=journal, background=False)) as again, again.websocket_connect("/ws/desk") as ws:
+        assert ws.receive_json()["data"]["workbench"]["copilot"]["transcript"] == bot.transcript
+        assert again.post("/api/desk/copilot/reset").json()["transcript"] == []
+    assert copilot.Memory(journal.path).load()["transcript"] == []
 
 
 def test_halt_cancels_our_open_buys_and_closes_only_agent_positions(demo, monkeypatch):
