@@ -346,8 +346,10 @@ you watch them, step in, or trade yourself:
   stream per account.
 - **Autopilot**: started with `DESK_AUTOPILOT_MODE` (default `signals`: analyze and
   report, no trades; set `paper` to trade the paper account) on `DESK_AUTOPILOT_SYMBOLS`
-  (default `auto`: today's in-play stocks from the watchlist plus Alpaca's most-active and
-  movers, refreshed every cycle, up to `AUTOPILOT_MAX_SYMBOLS`, plus anything it holds).
+  (default `auto`: today's in-play stocks from `TRADER_WATCHLIST` plus Alpaca's most-active
+  and movers, refreshed every cycle, up to `AUTOPILOT_MAX_SYMBOLS`, plus anything it holds).
+  The watchlist on screen is separate. To use only that one, stop the autopilot, empty its
+  SYMBOLS box and start it again. That lasts until the desk restarts.
 
 To keep them running around the clock, even after a reboot or crash, install the desk as
 a background service (Linux, systemd):

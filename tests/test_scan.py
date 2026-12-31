@@ -21,6 +21,9 @@ def env(monkeypatch):
     monkeypatch.setenv("TRADER_WATCHLIST", "msft, aapl")
     monkeypatch.setenv("TRADER_SHORTLIST_SIZE", "3")
     monkeypatch.setenv("TRADER_MIN_PRICE", "5")
+    # Alpaca's most-active list has no prices, so they are looked up.
+    prices = {"NVDA": 188.0, "HCAI": 0.011}
+    monkeypatch.setattr(scan.market_feed, "get_quotes", lambda symbols: {s: {"last": prices[s]} for s in symbols if s in prices})
 
 
 SCREENERS = {
@@ -50,6 +53,28 @@ def test_universe_merges_sources_and_filters(env, monkeypatch):
     assert universe["AAPL"].sources == ["watchlist", "most_active"]
     assert universe["TSLA"].percent_change == -6.0
     assert universe["SMCI"].price == 40.0
+
+
+def test_a_most_active_penny_stock_is_left_out(env, monkeypatch):
+    actives = {"most_actives": [{"symbol": s, "volume": 1e9} for s in ("HCAI", "NVDA", "MSFT", "NOQT")]}
+    monkeypatch.setitem(SCREENERS, scan.MOST_ACTIVES_PATH, actives)
+    monkeypatch.setattr(scan, "_get", fake_get)
+    asked = []
+    quotes = scan.market_feed.get_quotes
+    monkeypatch.setattr(scan.market_feed, "get_quotes", lambda symbols: asked.extend(symbols) or quotes(symbols))
+    universe = scan.build_universe(scan._settings())
+    assert "HCAI" not in universe and universe["NVDA"].price == 188.0
+    assert "NOQT" in universe  # no price to be had: checked again before an order
+    assert sorted(asked) == ["HCAI", "NOQT", "NVDA"]  # the watchlist stays whatever it costs
+
+
+def test_a_failed_price_lookup_keeps_the_list(env, monkeypatch):
+    def down(symbols):
+        raise RuntimeError("503")
+
+    monkeypatch.setattr(scan, "_get", fake_get)
+    monkeypatch.setattr(scan.market_feed, "get_quotes", down)
+    assert {"NVDA", "MSFT", "TSLA"} <= set(scan.build_universe(scan._settings()))
 
 
 def test_universe_is_watchlist_only_without_alpaca(env, monkeypatch):

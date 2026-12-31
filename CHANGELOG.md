@@ -52,6 +52,9 @@ All notable changes to this project will be documented in this file.
   uvicorn 0.58.0, requests 2.34.2, pytest 9.2.0, httpx 0.29.0.
 
 ### Fixed
+- Penny stocks no longer get into AUTO through Alpaca's most-active list, which has no prices.
+  `TRADER_MIN_PRICE` now applies there too. No order was at risk: the agents check the price
+  again before each one.
 - After an update, the browser could show the new desk with old styles and scripts. The layout
   broke and HALT TRADING did nothing. Browsers now check for a new version each time. Press
   Ctrl+Shift+R (Cmd+Shift+R on a Mac) once after this update.
