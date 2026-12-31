@@ -198,8 +198,9 @@ the Alpaca paper account) against doing nothing, before considering any live mon
 - `review_advanced_order` is not journaled until the PostToolUse matcher in
   `.claude/settings.json` includes it (`review_(equity|advanced)_order`); the guard accepts
   a `review_equity_order` for the same symbol and side meanwhile.
-- `NEWSBOT_*` thresholds have not been re-checked against `jev-1.16.0` or against Alpaca's
-  current news publishers (its Benzinga feed is disabled). Compare with `newsbot replay`.
+- `NEWSBOT_*` thresholds are still the ones set before `jev-1.16.0`, which scores materiality
+  about 0.10 lower. The comparison and a recommendation are in item 3 of `docs/HANDOFF.md`; the
+  owner has not decided yet.
 
 - Hooks run only in Claude Code, so Robinhood tools used from Claude Desktop or claude.ai
   chat are not guarded.

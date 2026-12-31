@@ -62,8 +62,8 @@ from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.responses import JSONResponse
 
-from trader import (alpaca, analysis, autotrader, config, halt, jev_news, market_feed, newsbot, orders, price_stream, tools,
-                    workbench)
+from trader import (alpaca, analysis, autotrader, config, halt, jev_news, market_feed, newsbot, options, orders, price_stream,
+                    tools, workbench)
 from trader.journal import Journal
 from trader.news_sources import alpaca_configured, get_news_articles
 from trader.portfolios import PortfolioError, Portfolios
@@ -491,6 +491,14 @@ def _origin(client_order_id: Any) -> str:
     return "other"
 
 
+def _named(order: Dict[str, Any]) -> Dict[str, Any]:
+    """symbol and side for the blotter. Alpaca leaves both empty on a multi-leg options order."""
+    if order.get("order_class") != "mleg" or order.get("symbol"):
+        return {"symbol": order.get("symbol"), "side": order.get("side")}
+    legs = [options.OCC.match(str(leg.get("symbol") or "")) for leg in order.get("legs") or []]
+    return {"symbol": next((m[1] for m in legs if m), "OPTIONS"), "side": "spread"}
+
+
 def account_snapshot() -> Dict[str, Any]:
     if market_feed.demo_mode_enabled():
         return {"connected": False, "message": "Demo mode"}
@@ -523,8 +531,8 @@ def account_snapshot() -> Dict[str, Any]:
             "unrealized_plpc": (_f(p.get("unrealized_plpc")) or 0) * 100,
         } for p in positions],
         "orders": [{
-            "id": o.get("id"), "client_order_id": o.get("client_order_id"), "symbol": o.get("symbol"),
-            "side": o.get("side"), "qty": _f(o.get("qty")), "filled_qty": _f(o.get("filled_qty")),
+            "id": o.get("id"), "client_order_id": o.get("client_order_id"), **_named(o),
+            "qty": _f(o.get("qty")), "filled_qty": _f(o.get("filled_qty")),
             "filled_avg_price": _f(o.get("filled_avg_price")), "limit_price": _f(o.get("limit_price")),
             "stop_price": _f(o.get("stop_price")),
             "type": o.get("type"), "order_class": o.get("order_class"), "status": o.get("status"),

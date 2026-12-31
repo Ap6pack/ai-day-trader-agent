@@ -88,7 +88,7 @@ before the close, so it could not even have collected the dividend.
 
 - The news bot's signals. That needs Alpaca and Jev keys and weeks of paper trading.
 - The copilot's judgment. It is new, and has never run against the real Claude API here.
-- Any real order. Everything to do with Alpaca orders is tested against a simulated broker.
+- Real money. Alpaca orders have met a real account on paper only (item 4 of `HANDOFF.md`).
 
 ### Repeat it
 
@@ -176,4 +176,4 @@ Talk to a lawyer first.
 - Option prices from the free feeds can be late or missing. The chance of profit is what
   prices imply, not a forecast.
 - Prices are polled every two seconds. They can be streamed from Alpaca as well
-  (`DESK_STREAM_SYMBOLS`), but that has only been tested against a stand-in.
+  (`DESK_STREAM_SYMBOLS`), but that has only been tried briefly on a paper account.
