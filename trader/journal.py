@@ -64,6 +64,10 @@ CREATE TABLE IF NOT EXISTS decisions (
     outcome_ts TEXT
 );
 """
+# Added after the first release, so existing journals get them on opening.
+# stop, target: where the decision said to get out. result_return, result_exit: what those
+# exits would have earned that day, before costs (trader.performance).
+DECISION_COLUMNS = {"stop": "REAL", "target": "REAL", "result_return": "REAL", "result_exit": "TEXT"}
 
 
 def _now() -> datetime:
@@ -80,6 +84,18 @@ def scoring_cutoff(now: datetime) -> datetime:
     return close if local >= close else local.replace(hour=0, minute=0, second=0, microsecond=0)
 
 
+def add_columns(conn: sqlite3.Connection, table: str, columns: Dict[str, str]) -> None:
+    """Add the columns a table lacks. Two processes may open an old journal at once."""
+    have = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+    for name, kind in columns.items():
+        if name not in have:
+            try:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
+            except sqlite3.OperationalError as exc:
+                if "duplicate column" not in str(exc):
+                    raise
+
+
 def _iso(dt: datetime) -> str:
     return dt.astimezone(timezone.utc).isoformat(timespec="seconds")
 
@@ -90,6 +106,7 @@ class Journal:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with closing(self._connect()) as conn:
             conn.executescript(SCHEMA)
+            add_columns(conn, "decisions", DECISION_COLUMNS)
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.path, timeout=5)
@@ -141,13 +158,14 @@ class Journal:
         """Orders the guard let through since midnight US/Eastern."""
         return self.count_events_today("order_allowed", now=now)
 
-    def count_events_today(self, kind: str, now: Optional[datetime] = None) -> int:
-        """Events of this kind since midnight US/Eastern."""
+    def count_events_today(self, kind: str, now: Optional[datetime] = None, side: Optional[str] = None) -> int:
+        """Events of this kind (and side, if given) since midnight US/Eastern."""
         now = now or _now()
         local_midnight = now.astimezone(MARKET_TZ).replace(hour=0, minute=0, second=0, microsecond=0)
         with closing(self._connect()) as conn:
             row = conn.execute(
-                "SELECT COUNT(*) FROM events WHERE kind = ? AND ts >= ?", (kind, _iso(local_midnight)),
+                "SELECT COUNT(*) FROM events WHERE kind = ? AND ts >= ? AND (? IS NULL OR side = ?)",
+                (kind, _iso(local_midnight), side, side),
             ).fetchone()
         return int(row[0])
 
@@ -197,6 +215,8 @@ class Journal:
         confidence: Optional[float] = None,
         thesis: Optional[str] = None,
         mode: Optional[str] = None,
+        stop: Optional[float] = None,
+        target: Optional[float] = None,
         now: Optional[datetime] = None,
     ) -> int:
         action = action.lower()
@@ -209,9 +229,9 @@ class Journal:
         mode = mode or config.load_limits().mode
         with closing(self._connect()) as conn, conn:
             cur = conn.execute(
-                "INSERT INTO decisions (ts, symbol, action, price, confidence, thesis, mode)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (_iso(now or _now()), symbol.upper(), action, price, confidence, thesis, mode),
+                "INSERT INTO decisions (ts, symbol, action, price, confidence, thesis, mode, stop, target)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (_iso(now or _now()), symbol.upper(), action, price, confidence, thesis, mode, stop, target),
             )
             return int(cur.lastrowid)
 
@@ -237,6 +257,18 @@ class Journal:
                 "UPDATE decisions SET outcome_price = ?, outcome_return = ?, outcome_ts = ? WHERE id = ?",
                 (outcome_price, outcome_price / entry_price - 1, _iso(now or _now()), decision_id),
             )
+
+    def set_result(self, decision_id: int, result_return: float, result_exit: str) -> None:
+        """What the decision's own stop, target and end-of-day exit would have earned."""
+        with closing(self._connect()) as conn, conn:
+            conn.execute("UPDATE decisions SET result_return = ?, result_exit = ? WHERE id = ?",
+                         (result_return, result_exit, decision_id))
+
+    def scored_decisions(self, since: Optional[datetime] = None) -> List[sqlite3.Row]:
+        with closing(self._connect()) as conn:
+            return conn.execute(
+                "SELECT * FROM decisions WHERE outcome_ts IS NOT NULL AND ts >= ? ORDER BY ts",
+                (_iso(since) if since else "",)).fetchall()
 
     def summary(self) -> Dict[str, Any]:
         """Hit rate and average signed return of scored buy/sell decisions."""

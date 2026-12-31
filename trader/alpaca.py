@@ -12,14 +12,19 @@ On the live account every buy is checked here, whichever agent sends it,
 against ALPACA_LIVE_MAX_ORDER_USD, ALPACA_LIVE_MAX_ORDERS_PER_DAY and
 ALPACA_LIVE_MAX_DAILY_LOSS_USD. The daily count holds across processes: each
 buy reserves its place in data/live_orders.db before it is sent. Sells are never
-blocked, so positions can always be exited. close_all_positions() is paper only: on a live account the
-agents close only what they opened (flatten_owned), never your own holdings.
+blocked, so positions can always be exited. Orders those limits cannot measure (options,
+anything that may fill on a later day) are refused on the live account.
+
+While trading is halted (trader.halt) every order that opens or adds to a position is
+refused, on paper too. close_all_positions() is paper only: on a live account the agents
+close only what they opened (flatten_owned), never your own holdings.
 """
 
 from __future__ import annotations
 
 import math
 import os
+import re
 import sqlite3
 import time
 import uuid
@@ -32,7 +37,7 @@ from zoneinfo import ZoneInfo
 
 import requests
 
-from trader import config
+from trader import config, halt
 from trader.config import secret
 from trader.news_sources import alpaca_data_url, alpaca_headers
 
@@ -45,6 +50,7 @@ MARKET_TZ = ZoneInfo("America/New_York")
 FINISHED_ORDER_STATUSES = ("filled", "canceled", "expired", "rejected", "replaced", "done_for_day", "calculated")
 DEFAULT_DATA_FEED = "iex"
 TIMEOUT_SECONDS = 10
+OPTION_SYMBOL = re.compile(r"[A-Z.]{1,6}\d{6}[CP]\d{8}")
 CLIENT_ORDER_ID_NAMESPACE = uuid.UUID("5b0f3a3e-2f6c-4a4e-9a51-6f1f3e2b7c10")
 
 
@@ -168,7 +174,10 @@ def check_live_buy(payload: Dict[str, Any], limits: Optional[LiveLimits] = None,
         return
     limits = limits or LiveLimits.from_env()
     symbol, qty = str(payload["symbol"]).upper(), float(payload["qty"])
-    price = latest_price(symbol)
+    # A limit or stop above the market can fill there, so size on the highest price.
+    price = max([latest_price(symbol)] + [float(payload[k]) for k in ("limit_price", "stop_price") if payload.get(k)])
+    if not math.isfinite(price * qty) or price * qty <= 0:
+        raise LiveLimitError(f"LIVE buy of {symbol} refused: its size cannot be worked out")
     notional = qty * price
     if notional > limits.max_order_usd + 1e-6:
         raise LiveLimitError(f"LIVE buy {qty:g} {symbol} ~${notional:,.2f} exceeds ALPACA_LIVE_MAX_ORDER_USD "
@@ -323,8 +332,38 @@ def bracket_order_payload(
     }
 
 
+def opens_risk(payload: Dict[str, Any]) -> bool:
+    """Whether the order opens or adds to a position. Unclear counts as yes."""
+    legs = payload.get("legs")
+    if legs or payload.get("order_class") == "mleg":
+        return not legs or any(not str(leg.get("position_intent") or "").endswith("_to_close") for leg in legs)
+    if payload.get("position_intent"):
+        return not str(payload["position_intent"]).endswith("_to_close")
+    return str(payload.get("side", "")).lower() != "sell"
+
+
+def _refuse_unmeasured_live(payload: Dict[str, Any]) -> None:
+    """The live limits count stock buys by dollars and by day. Refuse what they cannot see."""
+    symbol = str(payload.get("symbol") or "")
+    if payload.get("legs") or payload.get("order_class") == "mleg" or OPTION_SYMBOL.fullmatch(symbol):
+        raise LiveLimitError("Options orders are paper only: the ALPACA_LIVE_* limits do not cover them")
+    if str(payload.get("side", "")).lower() == "buy":
+        if payload.get("time_in_force") not in (None, "day", "ioc", "fok"):
+            raise LiveLimitError("LIVE buys must be day orders: one that fills on a later day would escape "
+                                 "the daily limits")
+        if payload.get("type") == "trailing_stop" or payload.get("order_class") == "oco":
+            raise LiveLimitError("This buy has no known price, so ALPACA_LIVE_MAX_ORDER_USD cannot be checked")
+        if not payload.get("qty"):
+            raise LiveLimitError("LIVE buys need a number of shares")
+
+
 def submit_order(payload: Dict[str, Any]) -> Dict[str, Any]:
-    if account_mode() != "live" or str(payload.get("side", "")).lower() != "buy":
+    if opens_risk(payload):
+        halt.check()
+    live = account_mode() == "live"
+    if live:
+        _refuse_unmeasured_live(payload)
+    if not live or str(payload.get("side", "")).lower() != "buy":
         return _request("POST", trading_base_url() + "/v2/orders", json=payload)
     payload = {**payload, "client_order_id": payload.get("client_order_id") or f"order-{uuid.uuid4()}"}
     new = _reserve_live_buy(payload)

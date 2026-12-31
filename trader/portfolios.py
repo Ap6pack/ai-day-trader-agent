@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional
 
 from trader import config
+from trader.journal import add_columns
 
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _.-]{0,39}$")
 DEFAULT_NAME = "default"
@@ -55,6 +56,9 @@ CREATE TABLE IF NOT EXISTS fills (
     note TEXT
 );
 """
+# Who opened a holding and where it said to get out, so an agent can manage its own
+# positions here as a broker's bracket order would.
+HOLDING_COLUMNS = {"opened_by": "TEXT", "stop": "REAL", "target": "REAL"}
 
 
 class PortfolioError(ValueError):
@@ -77,6 +81,7 @@ class Portfolios:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with closing(self._connect()) as conn:
             conn.executescript(SCHEMA)
+            add_columns(conn, "holdings", HOLDING_COLUMNS)
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.path, timeout=5)
@@ -124,7 +129,7 @@ class Portfolios:
     def get(self, name: str) -> Dict[str, Any]:
         with closing(self._connect()) as conn:
             row = self._row(conn, name)
-            holdings = conn.execute("SELECT symbol, qty, avg_price FROM holdings WHERE portfolio_id = ? AND qty > 0 "
+            holdings = conn.execute("SELECT symbol, qty, avg_price, opened_by, stop, target FROM holdings WHERE portfolio_id = ? AND qty > 0 "
                                     "ORDER BY symbol", (row["id"],)).fetchall()
             realized = conn.execute("SELECT COALESCE(SUM(realized_pl), 0) FROM fills WHERE portfolio_id = ?",
                                     (row["id"],)).fetchone()[0]
@@ -141,6 +146,14 @@ class Portfolios:
                              (row["id"], symbol.upper())).fetchone()
         return h["qty"] if h else 0.0
 
+    def realized_since(self, name: str, since: datetime) -> float:
+        """Realized profit and loss of the fills from `since` on."""
+        with closing(self._connect()) as conn:
+            row = self._row(conn, name)
+            return float(conn.execute(
+                "SELECT COALESCE(SUM(realized_pl), 0) FROM fills WHERE portfolio_id = ? AND ts >= ?",
+                (row["id"], since.astimezone(timezone.utc).isoformat(timespec="seconds"))).fetchone()[0])
+
     def fills(self, name: str, limit: int = 50) -> List[Dict[str, Any]]:
         with closing(self._connect()) as conn:
             row = self._row(conn, name)
@@ -151,7 +164,8 @@ class Portfolios:
     # --- trading ------------------------------------------------------------------
 
     def record_fill(self, name: str, symbol: str, side: str, qty: float, price: float,
-                    source: str = "manual", note: str = "") -> Dict[str, Any]:
+                    source: str = "manual", note: str = "", stop: Optional[float] = None,
+                    target: Optional[float] = None) -> Dict[str, Any]:
         symbol, side = symbol.upper(), side.lower()
         if side not in ("buy", "sell"):
             raise PortfolioError("side must be buy or sell")
@@ -163,9 +177,11 @@ class Portfolios:
             conn.execute("BEGIN IMMEDIATE")
             row = self._row(conn, name)
             pid, cash = row["id"], row["cash"]
-            h = conn.execute("SELECT qty, avg_price FROM holdings WHERE portfolio_id = ? AND symbol = ?",
-                             (pid, symbol)).fetchone()
+            h = conn.execute("SELECT qty, avg_price, opened_by, stop, target FROM holdings "
+                             "WHERE portfolio_id = ? AND symbol = ?", (pid, symbol)).fetchone()
             held, avg = (h["qty"], h["avg_price"]) if h else (0.0, 0.0)
+            # Adding to a holding does not change who opened it or its exits.
+            opener = (source, stop, target) if held <= 1e-9 else (h["opened_by"], h["stop"], h["target"])
             realized = None
             if side == "buy":
                 cost = qty * price
@@ -180,9 +196,11 @@ class Portfolios:
                 new_qty, new_avg = held - qty, avg
                 realized = round((price - avg) * qty, 2)
                 cash += qty * price
-            conn.execute("INSERT INTO holdings (portfolio_id, symbol, qty, avg_price) VALUES (?, ?, ?, ?) "
-                         "ON CONFLICT(portfolio_id, symbol) DO UPDATE SET qty = excluded.qty, avg_price = excluded.avg_price",
-                         (pid, symbol, new_qty, new_avg if new_qty > 0 else 0.0))
+            conn.execute("INSERT INTO holdings (portfolio_id, symbol, qty, avg_price, opened_by, stop, target) "
+                         "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(portfolio_id, symbol) DO UPDATE SET "
+                         "qty = excluded.qty, avg_price = excluded.avg_price, opened_by = excluded.opened_by, "
+                         "stop = excluded.stop, target = excluded.target",
+                         (pid, symbol, new_qty, new_avg if new_qty > 0 else 0.0, *opener))
             conn.execute("UPDATE portfolios SET cash = ? WHERE id = ?", (cash, pid))
             conn.execute("INSERT INTO fills (portfolio_id, ts, symbol, side, qty, price, realized_pl, source, note) "
                          "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",

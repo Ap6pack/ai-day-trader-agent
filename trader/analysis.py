@@ -11,6 +11,13 @@ strategies raise confidence and conflicting ones lower it. Stops and targets are
 2 and 3 ATRs from the price (STOP_LOSS_PCT if ATR is unavailable). Size scales
 with capital, confidence and volatility, within MIN/MAX_POSITION_PERCENTAGE.
 Long only: SELL means reduce or exit a position you hold.
+
+Signals are read from completed regular-hours bars; the price is the latest one. For day
+trades (the default, and what the autopilot does) an upcoming dividend is shown but cannot
+lead: a position closed the same day never owns the stock overnight, so it collects nothing.
+
+`python -m trader.backtest --strategy desk` tests the technical rule on past prices.
+Read its answer before trusting this one.
 """
 
 from __future__ import annotations
@@ -143,20 +150,27 @@ def default_capital() -> float:
 def analyze(symbol: str, capital: Optional[float] = None, held: float = 0, *,
             bars: Optional[List[Dict[str, Any]]] = None, articles: Optional[List[Dict[str, Any]]] = None,
             dividend_rows: Optional[List[Dict[str, Any]]] = None, judge: Optional[Callable] = None,
-            capital_source: str = "TRADING_CAPITAL") -> Dict[str, Any]:
+            capital_source: str = "TRADING_CAPITAL", day_trade: bool = True) -> Dict[str, Any]:
     symbol = symbol.upper()
     tf = timeframe()
     price_source = "caller"
     if bars is None:
-        feed = market_feed.get_bars(symbol, tf, 300)
-        bars, price_source = feed.get("bars") or [], feed.get("source")
+        # Enough to have a full set after pre-market and evening bars are dropped.
+        feed = market_feed.get_bars(symbol, tf, 1000)
+        latest, price_source = feed.get("bars") or [], feed.get("source")
+        bars = market_feed.signal_bars({**feed, "timeframe": tf})
+    else:
+        latest = bars
     technical = technicals.technical_signal(bars)
-    price = technical.get("current_price")
+    price = latest[-1]["close"] if latest else None
     if not price:
         quote = market_feed.get_quotes([symbol]).get(symbol) or {}
         price, price_source = quote.get("last"), quote.get("source")
     sentiment = sentiment_signal(symbol, articles, judge)
     dividend = dividends.dividend_signal(symbol, price, rows=dividend_rows)
+    if day_trade and dividend["signal"] == "BUY":
+        dividend = {**dividend, "signal": "HOLD", "strength": 0.0,
+                    "reason": dividend["reason"] + " · not a day trade: it pays only if held overnight"}
     signals = {"technical": technical, "sentiment": sentiment, "dividend": dividend}
     fused = fuse(signals)
     capital = capital if capital is not None else default_capital()

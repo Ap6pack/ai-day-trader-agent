@@ -11,16 +11,16 @@ Safety:
     Alpaca paper orders; `live` places REAL-MONEY orders. The mode must match
     the configured account (trader.alpaca: live needs ALPACA_LIVE_TRADING=true
     and the live host), or the bot refuses to start. Live buys also pass the
-    ALPACA_LIVE_* limits, and live flattening closes only the bot's own shares.
+    ALPACA_LIVE_* limits. Flattening closes only the bot's own shares, on paper too.
   * Long only: bearish signals are journaled as `sell` decisions, never shorted.
   * Limits from .env: size per trade, trades per day, per-symbol cooldown,
     minimum price, no new entries close to the close, bracket on every order.
-    `run` flattens every position NEWSBOT_FLATTEN_MINUTES before the close from
+    `run` closes the bot's positions NEWSBOT_FLATTEN_MINUTES before the close from
     Alpaca's clock (so early-close days are covered); the cron `flatten` is a backup.
 
     python -m trader.newsbot run                   # stream and trade
     python -m trader.newsbot replay AAPL --hours 24  # apply the rules to recent headlines
-    python -m trader.newsbot flatten               # paper: close all; live: close the bot's own
+    python -m trader.newsbot flatten               # close the bot's own positions (--all: everything, paper only)
 """
 
 from __future__ import annotations
@@ -41,7 +41,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Optional
 
-from trader import alpaca, config, jev_news
+from trader import alpaca, config, halt, jev_news
 from trader.journal import Journal
 from trader.news_sources import _normalize_alpaca, alpaca_configured, get_alpaca_news
 from trader.scan import SYMBOL_RE
@@ -355,8 +355,8 @@ class NewsBot:
             return self._log(ORDER_EVENT, symbol, record, received_at, side=side, qty=qty)
 
     def maybe_flatten(self) -> Optional[Dict[str, Any]]:
-        """Close positions once per session, NEWSBOT_FLATTEN_MINUTES before the close:
-        every position on paper, only the bot's own shares on a live account.
+        """Close the bot's own positions once per session, NEWSBOT_FLATTEN_MINUTES before
+        the close. Positions you or another agent opened are left alone, on paper too.
 
         Bracket legs are day orders: a position still open at the close would be
         held overnight with no stop. Failures are retried on the next check."""
@@ -373,8 +373,7 @@ class NewsBot:
         if next_close - self.now() > timedelta(minutes=self.settings.flatten_minutes):
             return None
         with self._order_lock:
-            closed = (self.broker.flatten_owned(ORDER_PREFIX) if self.settings.execution == "live"
-                      else self.broker.close_all_positions())
+            closed = self.broker.flatten_owned(ORDER_PREFIX)
             self._flattened_for = clock["next_close"]
         detail = f"closed {len(closed)} positions before the {clock['next_close']} close"
         self.journal.log_event(FLATTEN_EVENT, tool="newsbot", detail=detail,
@@ -386,6 +385,9 @@ class NewsBot:
         s = self.settings
         if s.execution == "off":
             return "execution off (NEWSBOT_EXECUTION=off): signal journaled only", 0
+        halted = halt.status()
+        if halted["halted"]:
+            return f"trading is halted: {halted['reason']}", 0
         if is_paused():
             return "trading paused from the desk (signals still journaled)", 0
         try:
@@ -632,8 +634,8 @@ def replay(symbol: str, hours: float, settings: Settings) -> int:
     return 0
 
 
-def flatten() -> int:
-    closed = alpaca.flatten_owned(ORDER_PREFIX) if alpaca.is_live() else alpaca.close_all_positions()
+def flatten(everything: bool = False) -> int:
+    closed = alpaca.close_all_positions() if everything else alpaca.flatten_owned(ORDER_PREFIX)
     Journal().log_event(FLATTEN_EVENT, tool="newsbot", detail=f"closed {len(closed)} positions",
                         payload={"response": closed})
     print(json.dumps({"closed": len(closed), "response": closed}, indent=2, default=str))
@@ -649,13 +651,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     rp.add_argument("symbol")
     rp.add_argument("--hours", type=float, default=24)
     rp.add_argument("--model", help="Jev model for this replay, to compare versions (default: TYPESAFE_MODEL)")
-    sub.add_parser("flatten", help="Paper: close all positions. Live: close only the bot's own shares")
+    fl = sub.add_parser("flatten", help="Close the bot's own positions")
+    fl.add_argument("--all", action="store_true", help="paper account only: close every position in it")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s",
                         stream=sys.stderr)
     try:
         if args.command == "flatten":
-            return flatten()
+            return flatten(args.all)
         settings = load_settings()
         if args.command == "replay":
             if args.model:

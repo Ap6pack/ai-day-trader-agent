@@ -35,7 +35,9 @@ def test_buy_sell_cash_avg_price_and_realized(store):
     store.record_fill("p", "NVDA", "buy", 10, 110.0)
     p = store.get("p")
     assert p["cash"] == pytest.approx(7900)
-    assert p["holdings"] == [{"symbol": "NVDA", "qty": 20, "avg_price": pytest.approx(105)}]
+    [holding] = p["holdings"]
+    assert (holding["symbol"], holding["qty"], holding["opened_by"]) == ("NVDA", 20, "manual")
+    assert holding["avg_price"] == pytest.approx(105)
     fill = store.record_fill("p", "NVDA", "sell", 5, 120.0, source="autopilot")
     assert fill["realized_pl"] == 75.0 and fill["cash"] == pytest.approx(8500)
     assert store.held("p", "nvda") == 15
