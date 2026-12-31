@@ -61,7 +61,8 @@ def fake_jev(monkeypatch):
             },
         )
 
-    client = TypeSafeClient(api_key="test-key", transport=httpx2.MockTransport(handler))
+    # From Python 3.14 the SDK compresses requests (zstd), and the handler above reads plain JSON.
+    client = TypeSafeClient(api_key="test-key", transport=httpx2.MockTransport(handler), compression=False)
     monkeypatch.setattr(jev_news, "_client", client)
     monkeypatch.setenv("TYPESAFE_API_KEY", "test-key")
     jev_news.clear_cache()

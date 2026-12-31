@@ -69,6 +69,8 @@ None. Add new ones here as a table of ID, defect, test and severity.
 | K2 | Demo trades went into the real journal and would have been scored as real | workbench | `tests/test_workbench.py::test_demo_trades_go_to_their_own_journal` |
 | K3 | After an update, a browser could show the new page with old styles and scripts: broken layout, and HALT TRADING did nothing | stale page fix | `tests/test_desk.py::test_an_updated_desk_never_shows_with_old_styles_and_scripts` |
 | K4 | `TRADER_MIN_PRICE` was not applied to Alpaca's most-active stocks, whose list has no prices, so penny stocks took the agents' places in AUTO | penny stock fix | `tests/test_scan.py::test_a_most_active_penny_stock_is_left_out` |
+| K5 | An options spread showed in the desk's order list with no symbol and no side: Alpaca puts them on the legs only. Found with real paper orders | paper order checks | `tests/test_desk.py::test_the_blotter_names_an_options_spread` |
+| K6 | Shares the autopilot or the news bot had bought were held overnight with no stop if it was stopped, or the autopilot switched to signals, before the close: only a running agent sold them, and their stops are day orders | end-of-day fix | `tests/test_day_end.py` |
 
 ## Deliberate properties pinned here
 

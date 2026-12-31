@@ -2,7 +2,8 @@
 
 Written 31 December 2026, for whoever picks this up next, a person or a Claude session. Updated
 the same day: item 1 is done, and so are the two parts of item 8 that could be built without the
-owner's keys. Items 2 to 7 need the owner. All 740 tests pass on Python 3.11, 3.12 and 3.13.
+owner's keys. Items 2 to 7 need the owner. All 740 tests passed on Python 3.11, 3.12 and 3.13,
+and all 741 on 3.14 after the paper order checks. The end-of-day fix since then added 11 tests.
 
 [EVALUATION.md](EVALUATION.md) has the grades, the strategy results and the reasons.
 [FINDINGS.md](../tests/regressions/FINDINGS.md) lists every defect already fixed, with its test.
@@ -11,8 +12,8 @@ owner's keys. Items 2 to 7 need the owner. All 740 tests pass on Python 3.11, 3.
 |---|---|---|---|---|
 | 1 | Update FastAPI | anyone | minutes | **done** |
 | 2 | One line in `.claude/settings.json` | **owner only** | minutes | ready, tested |
-| 3 | Re-check the news bot's thresholds | needs the owner's keys | an hour | ready |
-| 4 | First real paper orders | needs the owner's keys | one trading day | ready |
+| 3 | Re-check the news bot's thresholds | **owner decides** | minutes | compared, recommendation below |
+| 4 | First real paper orders | needs the owner's keys | one trading day | done but for the news bot's close and a filled spread |
 | 5 | First real copilot conversation | needs a Claude API account | an hour | ready |
 | 6 | Paper trial of the news bot | needs the owner's keys | 20+ trading days | after 3 and 4 |
 | 7 | An agent with a shell can approve its own trade | needs a decision | days | design below |
@@ -77,22 +78,52 @@ probabilities. Alpaca's news publishers have changed as well.
 
 - **Compare:** `relevance`, `materiality`, `p_bullish` and `p_bearish` per headline, and how many
   headlines pass each threshold.
+- **Compared on 31 December 2026:** the same headlines through both versions, up to 50 per stock
+  from the last 30 days. Two groups: 24 large stocks (860 headlines), and 28 stocks from the
+  news bot's own AUTO lists (233).
+
+  | Headlines that pass | Large, 1.14.0 | Large, 1.16.0 | AUTO, 1.14.0 | AUTO, 1.16.0 |
+  |---|---|---|---|---|
+  | `relevance` ≥ 0.8 | 766 | 640 | 129 | 107 |
+  | `materiality` ≥ 0.6 | 157 | 65 | 65 | 33 |
+  | `p_bullish` ≥ 0.75 | 371 | 205 | 100 | 70 |
+  | `p_bearish` ≥ 0.75 | 207 | 185 | 51 | 41 |
+  | All rules: buy / bearish | 69 / 65 | 27 / 28 | 13 / 17 | 8 / 9 |
+
+  Materiality is about 0.10 lower on 1.16.0 in both groups. Asking 1.16.0 the same 111 headlines
+  twice moved it by 0.01 (median) and never more than 0.05, so the shift is real.
+- **Recommended:** `NEWSBOT_MIN_MATERIALITY=0.5`, the rest unchanged. The cut-off that passes as
+  many headlines as 0.6 did on 1.14.0 is 0.47 in both groups (95% range 0.44 to 0.49); 0.5 is that,
+  rounded up to stay careful. It gives 59 / 52 and 14 / 11. With it, moving
+  `NEWSBOT_MIN_RELEVANCE` from 0.5 to 0.9, or `NEWSBOT_MIN_PROBABILITY` from 0.65 to 0.85, changes
+  little, so they can stay.
+- **What this does not show:** that more signals make money. It only brings the number of signals
+  back near what it was, mostly for the same headlines (91 of 134 for the large stocks). The bot
+  already runs with `NEWSBOT_EXECUTION=paper`: if you change it, start counting the days of item 6
+  from then.
 - **Done when:** the owner has kept or changed the thresholds in `.env`, and `PLAN.md` says so.
   Do not tune them on a handful of headlines: that fits luck.
 
 ### 4. First real paper orders
 
-Nothing that sends an order has ever run against a real Alpaca account, only a simulated broker.
-On the **paper** account, during market hours, check each of these on Alpaca's own page as well:
+First run on 31 December 2026, one share or contract each, through the desk's server and compared
+with Alpaca's API. The browser page itself was not clicked through. On the **paper** account, during
+market hours:
 
-- [ ] Limit, stop, stop limit and trailing orders from the ticket, and cancelling them.
-- [ ] A buy with a target and a stop loss. Both exits appear, and one cancels the other.
+- [x] Limit, stop, stop limit and trailing orders from the ticket, and cancelling them.
+- [x] A buy with a target and a stop loss. Both exits appear, and one cancels the other.
 - [ ] The news bot closes its own shares before the close, and leaves alone a position bought by hand.
-- [ ] HALT cancels waiting buys, blocks a new one, and still lets you sell.
-- [ ] An options spread at a limit price.
-- [ ] Stopping the desk while an order is open, then starting it again.
-- [ ] With `DESK_STREAM_SYMBOLS=30`, the desk's event log says "Prices are streaming from Alpaca",
+- [x] HALT cancels waiting buys, blocks a new one, and still lets you sell.
+- [ ] An options spread at a limit price. Sent, shown and cancelled correctly, but never filled: the
+      desk has **no way to close an options position**, since every leg is sent as `_to_open`.
+- [x] Stopping the desk while an order is open, then starting it again.
+- [x] With `DESK_STREAM_SYMBOLS=30`, the desk's event log says "Prices are streaming from Alpaca",
       prices move more often than every two seconds, and the news bot stays connected.
+      Bids and asks of busy symbols moved every 0.25 seconds. Last prices changed 1 to 22 times in
+      45 seconds, because the free feed carries few trades.
+
+Right after a sale, Alpaca's lists disagree for about half a second. The desk may then refuse the next
+sell with "already in open sell orders". Trying again works.
 
 **Done when** all pass. Write any difference up as a finding, with a test.
 
@@ -145,9 +176,8 @@ only have to add `confirm_live`.
   so keep the approval step as it is.
 - **Streaming prices: built, off by default.** `DESK_STREAM_SYMBOLS=30` streams up to
   [30 symbols on the free plan](https://docs.alpaca.markets/us/docs/about-market-data-api) on top
-  of the polls (`trader/price_stream.py`). It has only met a stand-in: item 4 is its first real
-  test. Alpaca limits connections, and its documentation does not say whether the news bot's
-  stream counts towards the same limit.
+  of the polls (`trader/price_stream.py`). It worked on a real account with 10 symbols
+  while the news bot's stream stayed connected. Quiet symbols still move only with the polls.
 - **Market data:** the free feed covers one exchange, about 2.5% of volume. Only the paid plan
   fixes that.
 - **Order guard:** it works only inside Claude Code. Robinhood tools used from Claude Desktop or

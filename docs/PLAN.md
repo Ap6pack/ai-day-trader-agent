@@ -75,8 +75,9 @@ Differences from the design below:
 
 - `run` flattens itself `NEWSBOT_FLATTEN_MINUTES` (default 10) before the close from
   Alpaca's clock, so early-close days (13:00) are covered; the 15:50 cron `flatten` is a
-  backup. Both close only the bot's own positions. `NEWSBOT_ENTRY_CUTOFF_MINUTES` (default 15, must exceed the flatten) blocks new
-  entries before that. Bracket legs are day orders: anything open at the close would be
+  backup. Both close only the bot's own positions. The desk does the same for a news bot or
+  autopilot that was stopped (`trader.day_end`). `NEWSBOT_ENTRY_CUTOFF_MINUTES` (default 15, must
+  exceed the flatten) blocks new entries before that. Bracket legs are day orders: anything open at the close would be
   held overnight with no stop.
 - Stream errors after authentication are logged, not fatal; only auth errors stop `run`.
 - `client_order_id` is a UUID derived from the news id and symbol, so a re-delivered
@@ -198,8 +199,9 @@ the Alpaca paper account) against doing nothing, before considering any live mon
 - `review_advanced_order` is not journaled until the PostToolUse matcher in
   `.claude/settings.json` includes it (`review_(equity|advanced)_order`); the guard accepts
   a `review_equity_order` for the same symbol and side meanwhile.
-- `NEWSBOT_*` thresholds have not been re-checked against `jev-1.16.0` or against Alpaca's
-  current news publishers (its Benzinga feed is disabled). Compare with `newsbot replay`.
+- `NEWSBOT_*` thresholds are still the ones set before `jev-1.16.0`, which scores materiality
+  about 0.10 lower. The comparison and a recommendation are in item 3 of `docs/HANDOFF.md`; the
+  owner has not decided yet.
 
 - Hooks run only in Claude Code, so Robinhood tools used from Claude Desktop or claude.ai
   chat are not guarded.

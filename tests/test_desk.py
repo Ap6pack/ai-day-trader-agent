@@ -219,6 +219,22 @@ def test_the_blotter_gets_the_stop_price(env, monkeypatch):
     assert order["stop_price"] == 147.12 and order["limit_price"] is None
 
 
+def test_the_blotter_names_an_options_spread(env, monkeypatch):
+    """Alpaca gives a multi-leg order no symbol or side of its own, only its legs."""
+    env.setenv("ALPACA_API_KEY", "k")
+    env.setenv("ALPACA_SECRET_KEY", "s")
+    monkeypatch.setattr(desk.alpaca, "account", lambda: {"equity": "100000", "last_equity": "100000"})
+    monkeypatch.setattr(desk.alpaca, "positions", lambda: [])
+    monkeypatch.setattr(desk.alpaca, "market_clock", lambda: {})
+    monkeypatch.setattr(desk.alpaca, "orders", lambda *a, **k: [
+        {"id": "sp", "client_order_id": "options-1", "symbol": "", "side": "", "order_class": "mleg", "status": "new", "legs": [
+            {"symbol": "KO270129C00094000", "side": "buy"}, {"symbol": "KO270129C00095000", "side": "sell"}]},
+        {"id": "x", "symbol": "", "side": "", "order_class": "mleg", "status": "new", "legs": None}])
+    named, unnamed = desk.account_snapshot()["orders"]
+    assert (named["symbol"], named["side"]) == ("KO", "spread")
+    assert (unnamed["symbol"], unnamed["side"]) == ("OPTIONS", "spread")
+
+
 # --- JUDGE ----------------------------------------------------------------------------
 
 
@@ -612,8 +628,10 @@ def test_newsbot_process_start_stop_endpoint(env, journal):
         env.setenv("ALPACA_SECRET_KEY", "s")
         env.setenv("TYPESAFE_API_KEY", "t")
         assert c.post("/api/desk/newsbot/process", json={"run": True}).json()["process"]["running"] is True
+        env.setattr(desk.alpaca, "owned_positions", lambda prefix: {"AMD": {"qty": 3}} if prefix == "newsbot-" else {})
         assert c.post("/api/desk/newsbot/process", json={"run": False}).json()["process"]["running"] is False
     assert spy.starts == 1
+    assert any("News bot stopped from the desk. Still open: AMD" in e["message"] for e in app.state.hub.live_events)
 
 
 def test_the_demo_command_wins_over_the_env_file(monkeypatch):
