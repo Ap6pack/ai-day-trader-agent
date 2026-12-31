@@ -62,7 +62,8 @@ from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.responses import JSONResponse
 
-from trader import alpaca, analysis, autotrader, config, halt, jev_news, market_feed, newsbot, orders, tools, workbench
+from trader import (alpaca, analysis, autotrader, config, halt, jev_news, market_feed, newsbot, orders, price_stream, tools,
+                    workbench)
 from trader.journal import Journal
 from trader.news_sources import alpaca_configured, get_news_articles
 from trader.portfolios import PortfolioError, Portfolios
@@ -563,9 +564,10 @@ class Hub:
         # Set when the desk runs the news bot itself (DESK_START_NEWSBOT).
         self.newsbot_process: Optional[NewsbotProcess] = None
 
-    def remember(self, quotes: Dict[str, Dict[str, Any]]) -> None:
+    def remember(self, quotes: Dict[str, Dict[str, Any]], priced: Optional[Iterable[str]] = None) -> None:
+        """priced: the symbols whose last price is new, if not all of them."""
         self.last_quotes.update(quotes)
-        self.quoted_at.update(dict.fromkeys(quotes, time.monotonic()))
+        self.quoted_at.update(dict.fromkeys(quotes if priced is None else priced, time.monotonic()))
 
     def quotes_for(self, symbols: List[str]) -> Dict[str, Dict[str, Any]]:
         """Quotes at most a few polls old. A symbol nobody watches any more keeps its last quote
@@ -609,6 +611,9 @@ class Hub:
         self.last_decision_id = decisions[0]["id"] if decisions else 0
         for loop in (self._quote_loop, self._account_loop, self._journal_loop, self._newsbot_loop):
             self.tasks.append(asyncio.create_task(loop()))
+        stream = self.make_price_stream()
+        if stream:
+            self.tasks.append(asyncio.create_task(stream.run()))
 
     async def stop(self) -> None:
         for task in self.tasks:
@@ -665,17 +670,35 @@ class Hub:
                 except Exception:
                     logger.exception("News bot status failed")
 
+    async def share_quotes(self, quotes: Dict[str, Dict[str, Any]], priced: Optional[Iterable[str]] = None) -> None:
+        self.remember(quotes, priced)
+        for client in list(self.clients):
+            mine = {s: q for s, q in quotes.items() if s in client.symbols}
+            if mine and not await client.send({"type": "quotes", "data": mine}):
+                self.clients.discard(client)
+
+    def make_price_stream(self) -> Optional[price_stream.PriceStream]:
+        """Moves prices between two polls (DESK_STREAM_SYMBOLS). The polls go on either way."""
+        try:
+            limit = price_stream.max_symbols()
+        except ValueError as exc:
+            logger.error(f"{exc}: prices are polled, not streamed")
+            return None
+        if not limit or market_feed.demo_mode_enabled() or not alpaca_configured():
+            return None
+
+        def known(symbol: str) -> Optional[Dict[str, Any]]:
+            quote = self.last_quotes.get(symbol)
+            return quote if quote and quote.get("source") == "alpaca" else None
+        return price_stream.PriceStream(self.watched, known, self.share_quotes, self.system_event, limit)
+
     async def _quote_loop(self) -> None:
         while True:
             symbols = self.watched()
             if symbols:
                 try:
                     quotes = await run_in_threadpool(market_feed.get_quotes, symbols)
-                    self.remember(quotes)
-                    for client in list(self.clients):
-                        mine = {s: q for s, q in quotes.items() if s in client.symbols}
-                        if mine and not await client.send({"type": "quotes", "data": mine}):
-                            self.clients.discard(client)
+                    await self.share_quotes(quotes)
                 except Exception:
                     logger.exception("Quote poll failed")
             await asyncio.sleep(quote_interval_seconds())

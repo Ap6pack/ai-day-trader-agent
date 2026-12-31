@@ -5,7 +5,7 @@ typesafe-sdk==0.7.6
 # News bot stream (trader.newsbot)
 websockets==17.4
 # Live trading desk (python -m trader.desk)
-fastapi==0.168.4
+fastapi==0.170.8
 uvicorn==0.58.0
 
 # Desk copilot (trader.copilot) and the tools as an MCP server (trader.mcp_server)

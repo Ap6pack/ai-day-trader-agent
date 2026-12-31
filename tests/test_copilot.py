@@ -9,7 +9,7 @@ import pytest
 anthropic = pytest.importorskip("anthropic")
 
 from trader import copilot, halt, tools  # noqa: E402
-from trader.copilot import Copilot  # noqa: E402
+from trader.copilot import Copilot, Memory  # noqa: E402
 
 USAGE = {"input_tokens": 100, "output_tokens": 50, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}
 
@@ -172,7 +172,7 @@ def test_unreadable_tool_input_is_asked_for_again(api, bot):
     assert api.requests[0]["messages"] == api.requests[1]["messages"]
 
 
-@pytest.mark.parametrize("status, says", [(401, "ant auth login"), (403, "may not use"), (404, "does not know the model"),
+@pytest.mark.parametrize("status, says", [(400, "press NEW"), (401, "ant auth login"), (403, "may not use"), (404, "does not know the model"),
                                           (429, "rate limit"), (500, "API error 500")])
 def test_api_errors_are_explained(api, bot, status, says):
     api.replies.append(status)
@@ -211,3 +211,87 @@ def test_one_question_at_a_time(api, bot):
     assert len(seen) == 2 and bot.busy is False
     bot.reset()
     assert bot.messages == [] and bot.transcript == []
+
+
+@pytest.fixture
+def restart(api):
+    """A copilot as a desk that starts now would have it: only what was saved is left."""
+    def start():
+        desk = tools.Desk.open()
+        return Copilot(desk, anthropic.Anthropic(api_key="test", base_url=api.url, max_retries=0), Memory(desk.journal.path))
+    return start
+
+
+def test_after_a_restart_claude_gets_the_same_conversation_byte_for_byte(api, restart):
+    """Its reasoning is signed for the exact conversation before it: one changed byte and the API refuses it."""
+    fallback = {"type": "fallback", "from": {"model": "claude-opus-5-6"}, "to": {"model": "claude-opus-4-8"},
+                "trigger": {"type": "refusal", "category": None}}
+    first = restart()
+    api.say(thinking(), thinking("Checking é ✓"), use("get_quotes", {"symbols": ["NVDA"]}, "a"), stop="tool_use")
+    api.say(thinking(), fallback, text("It is up 1.50%…"), model="claude-opus-4-8")
+    first.ask("How is NVDA?")
+
+    second = restart()
+    assert (second.transcript, second.spent) == (first.transcript, first.spent) and second.spent > 0
+    for bot in (first, second):
+        api.say(text("Yes."))
+        bot.ask("Sure?")
+    never_stopped, restarted = api.requests[-2:]
+    assert len(restarted["messages"]) == 5
+    assert json.dumps(restarted["messages"][:-1]) == json.dumps(never_stopped["messages"][:-1])
+    assert (restarted["system"], restarted["tools"]) == (never_stopped["system"], never_stopped["tools"])
+
+
+def test_when_the_instructions_changed_only_the_reasoning_is_left_out(api, restart, monkeypatch):
+    api.say(thinking(), use("get_quotes", {"symbols": ["NVDA"]}, "a"), stop="tool_use")
+    api.say(thinking())     # an answer with nothing in it but reasoning
+    restart().ask("How is NVDA?")
+    monkeypatch.setattr(copilot, "SYSTEM", copilot.SYSTEM + "One more rule.\n")
+    api.say(text("Yes."))
+    assert restart().ask("Sure?") == "Yes."
+    assert [[b["type"] for b in m["content"]] for m in api.requests[-1]["messages"]] == [
+        ["text", "text"], ["tool_use"], ["tool_result"], ["text", "text"]]
+
+
+def test_a_restart_in_the_middle_of_an_answer_says_so(api, restart):
+    def killed(event):
+        if event["type"] == "tool":
+            raise KeyboardInterrupt
+
+    api.say(use("get_quotes", {"symbols": ["NVDA"]}), stop="tool_use")
+    with pytest.raises(KeyboardInterrupt):
+        restart().ask("How is NVDA?", killed)
+    bot = restart()
+    assert [m["role"] for m in bot.transcript] == ["user", "assistant"] and "desk stopped" in bot.transcript[-1]["error"]
+    api.say(text("Up."))
+    assert bot.ask("And now?") == "Up."
+    assert "error" not in restart().transcript[-1]
+
+
+def test_new_erases_the_saved_conversation(api, restart):
+    api.say(text("One."))
+    bot = restart()
+    bot.ask("Go")
+    bot.reset()
+    after = restart()
+    assert (after.messages, after.transcript, after.spent) == ([], [], 0.0)
+
+
+def test_a_broken_memory_costs_the_memory_and_not_the_answer(api, restart, monkeypatch):
+    bot = restart()
+    bot.memory.save({"messages": "nonsense"})
+    assert restart().transcript == []
+
+    def full(state):
+        raise OSError("disk full")
+    monkeypatch.setattr(bot.memory, "save", full)
+    api.say(text("One."))
+    assert bot.ask("Go") == "One."
+
+
+def test_a_question_from_the_terminal_leaves_the_desks_conversation_alone(api, bot, restart):
+    api.say(text("In the desk."))
+    restart().ask("Go")
+    api.say(text("In the terminal."))
+    bot.ask("Go")
+    assert len(api.requests[-1]["messages"]) == 1 and restart().transcript[-1]["text"] == "In the desk."

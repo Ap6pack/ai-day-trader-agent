@@ -320,6 +320,9 @@ On approval the price is checked again, and it can be sent only once. Good to kn
   `COPILOT_MODEL`.
 - It runs on your computer, next to your broker keys, and never sends them to Claude. What
   its tools return (positions, results, news) does go to Claude.
+- The conversation is kept in the journal database on your computer, so it is still there after
+  a restart. Claude reads all of it again with each question, so a long one costs more. **NEW**
+  erases it and starts fresh.
 - Claude Code gets the same tools through the `trader` MCP server. Its proposals land in the
   same queue.
 - Approval binds these tools only. An agent with a shell on the same computer could call
@@ -392,7 +395,9 @@ Everything streams live:
   `python -m trader.desk demo` for simulated data), news, and the Alpaca paper account's
   equity, positions and orders (tagged bot, autopilot, copilot or manual). In demo mode the
   desk and its autopilot send nothing to Alpaca; local portfolios still work, in a journal
-  of their own (`journal-demo.db`), so simulated trades never count as results.
+  of their own (`journal-demo.db`), so simulated trades never count as results. Prices are
+  polled every two seconds. Set `DESK_STREAM_SYMBOLS=30` to stream them from Alpaca as well
+  (30 is the free plan's limit). This is new and has not met a real account yet.
 - **Manual ticket**: any order type to the Alpaca account, or a fill recorded at the
   last price in a local portfolio. Manual orders are journaled as desk orders, so the
   daily review can tell them apart from the agents'.

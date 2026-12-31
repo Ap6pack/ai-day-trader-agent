@@ -171,8 +171,9 @@ Talk to a lawyer first.
 - Approval stops the copilot and the MCP tools from trading. It does not stop an agent with
   a shell on the same computer, which could call the desk's local address itself. Set
   `DESK_TOKEN` and keep it from agents if that matters to you.
-- The copilot forgets its conversation when the desk restarts, and cannot search the web.
+- The copilot cannot search the web.
 - Backtests use today's survivors and one simple cost per trade. Real fills are worse.
 - Option prices from the free feeds can be late or missing. The chance of profit is what
   prices imply, not a forecast.
-- Prices are polled every two seconds, not streamed.
+- Prices are polled every two seconds. They can be streamed from Alpaca as well
+  (`DESK_STREAM_SYMBOLS`), but that has only been tested against a stand-in.
