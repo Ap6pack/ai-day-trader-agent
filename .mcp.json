@@ -3,6 +3,14 @@
     "robinhood-trading": {
       "type": "http",
       "url": "https://agent.robinhood.com/mcp/trading"
+    },
+    "trader": {
+      "type": "stdio",
+      "command": "python",
+      "args": [
+        "-m",
+        "trader.mcp_server"
+      ]
     }
   }
 }

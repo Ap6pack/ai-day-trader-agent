@@ -31,6 +31,15 @@ def client_for(journal):
     return TestClient(desk.create_app(journal=journal, background=False))
 
 
+def fake_account(monkeypatch, held=0.0, last=100.0):
+    """An open market and an account with $10,000 in cash, for the ticket's checks."""
+    monkeypatch.setattr(desk.alpaca, "account", lambda: {"equity": "10000", "cash": "10000"})
+    monkeypatch.setattr(desk.alpaca, "positions", lambda: [{"symbol": "NVDA", "qty": str(held)}] if held else [])
+    monkeypatch.setattr(desk.alpaca, "orders", lambda *a, **k: [])
+    monkeypatch.setattr(desk.alpaca, "latest_price", lambda s: last)
+    monkeypatch.setattr(desk.alpaca, "market_clock", lambda: {"is_open": True})
+
+
 def bot_signal(journal, symbol="NVDA", signal="buy", blocked=None, order=False):
     record = {"news_id": 7, "headline": "Nvidia wins $5B contract", "published_at": "2026-09-28T14:59:30Z",
               "signal": signal, "reason": "p_bullish 0.91 >= 0.75", "probability": 0.91,
@@ -245,6 +254,7 @@ def test_manual_order_is_paper_only_and_journaled(env, journal, monkeypatch):
     env.setenv("ALPACA_API_KEY", "k")
     env.setenv("ALPACA_SECRET_KEY", "s")
     sent = []
+    fake_account(monkeypatch)
     monkeypatch.setattr(desk.alpaca, "submit_order", lambda p: sent.append(p) or {"id": "o-123456789", "status": "accepted"})
     with client_for(journal) as c:
         res = c.post("/api/desk/orders", json={"symbol": "nvda", "side": "BUY", "qty": 3}).json()
@@ -268,6 +278,7 @@ def test_manual_order_rejection_is_reported_and_journaled(env, journal, monkeypa
     def reject(payload):
         raise RuntimeError("insufficient buying power")
 
+    fake_account(monkeypatch, held=1)
     monkeypatch.setattr(desk.alpaca, "submit_order", reject)
     with client_for(journal) as c:
         res = c.post("/api/desk/orders", json={"symbol": "NVDA", "side": "sell", "qty": 1}).json()
@@ -349,7 +360,7 @@ def test_analyze_uses_portfolio_capital_and_streams_a_decision(env, journal, mon
 
 def test_portfolio_crud_and_manual_fills(env, journal):
     app = desk.create_app(journal=journal, background=False)
-    app.state.hub.last_quotes["NVDA"] = {"last": 100.0}
+    app.state.hub.remember({"NVDA": {"last": 100.0}})
     with TestClient(app) as c:
         assert [p["name"] for p in c.get("/api/desk/portfolios").json()] == ["default"]
         assert c.post("/api/desk/portfolios", json={"name": "swing", "cash": 1000}).json()["equity"] == 1000
@@ -422,6 +433,7 @@ def test_live_account_orders_need_explicit_confirmation(env, journal, monkeypatc
     env.setenv("ALPACA_TRADING_BASE_URL", "https://api.alpaca.markets")
     env.setenv("ALPACA_LIVE_TRADING", "true")
     sent = []
+    fake_account(monkeypatch)
     monkeypatch.setattr(desk.alpaca, "submit_order", lambda p: sent.append(p) or {"id": "live-1234567", "status": "accepted"})
     with client_for(journal) as c:
         cfg = c.get("/api/desk/config").json()
@@ -554,6 +566,18 @@ def test_newsbot_process_start_stop_endpoint(env, journal):
         assert c.post("/api/desk/newsbot/process", json={"run": True}).json()["process"]["running"] is True
         assert c.post("/api/desk/newsbot/process", json={"run": False}).json()["process"]["running"] is False
     assert spy.starts == 1
+
+
+def test_the_demo_command_wins_over_the_env_file(monkeypatch):
+    import uvicorn
+
+    monkeypatch.setenv("DESK_DEMO_MODE", "false")
+    monkeypatch.setattr(desk.config, "load_env", lambda: desk.os.environ.update(DESK_DEMO_MODE="false"))
+    seen = []
+    monkeypatch.setattr(desk, "create_app", lambda: seen.append(desk.market_feed.demo_mode_enabled()))
+    monkeypatch.setattr(uvicorn, "run", lambda *a, **k: None)
+    assert desk.main(("demo",)) == 0 and desk.main(()) == 0
+    assert seen == [True, False]
 
 
 def test_service_unit_runs_the_desk_and_restarts_it():

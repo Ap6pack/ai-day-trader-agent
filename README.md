@@ -1,17 +1,31 @@
 # AI Day Trader
 
-An intraday trading assistant built on Claude Code. Claude does the analysis and
-operates your Robinhood account through Robinhood's MCP tools; this repository adds
-what those tools do not provide:
+A trading workbench you run yourself: charts, a scanner, alerts, a backtester, options
+analysis and a Claude copilot in one browser page, with agents that trade on their own if
+you let them. It works with Alpaca, and with Robinhood through Claude Code.
 
+> **Read this first.** Tested on real prices, the built-in day-trading rule **loses
+> money** and does worse than buying at random moments. The tools are useful; the strategy
+> is not. Keep it on paper. [docs/EVALUATION.md](docs/EVALUATION.md) has the numbers, a
+> graded review of every part, and what to do next.
+
+What is in it:
+
+- **A workbench** ([more](#the-workbench)): one small language for chart studies, scans,
+  alerts and backtests; every order type with cost and risk shown before you send; options
+  chains, spreads and risk graphs; results per agent, measured on real prices.
+- **A copilot** that uses all of it. It can look things up, test ideas and file proposals.
+  It cannot trade: each order waits for you to approve it.
+- **A kill switch**: HALT stops every new position, by every agent and by hand. You can
+  always still sell.
 - **An order guard** that Claude cannot skip. A Claude Code hook checks every Robinhood
   order against hard limits before it reaches the permission prompt, and blocks all
   orders while the project is in review-only mode.
 - **Jev news judgments.** Each headline is scored by TypeSafe's Jev model for relevance,
   direction, materiality and event type, then aggregated with recency weighting.
 - **A trade journal** that records every decision (including passes) with its thesis and
-  entry price, then scores it against the day's close, so you can see whether the
-  strategy works before risking money.
+  entry price, then replays it on real bars, so you can see whether the strategy works
+  before risking money.
 - **A playbook** (`.claude/skills/day-trader`) that tells Claude how to analyze, size,
   review and journal a trade.
 - **A news bot** (`trader.newsbot`) that trades Alpaca's news stream on its own: Jev
@@ -36,13 +50,14 @@ you ──► Claude Code ──► Robinhood MCP tools (quotes, indicators, acc
              ├──  python -m trader.newsbot (on its own: Alpaca news ─► Jev ─► paper bracket orders)
              ├──► python -m trader.news    (Jev headline judgments)
              ├──► python -m trader.sizing  (quantity and stop from account figures)
-             └──► python -m trader.journal (decisions, outcomes, hit rate)
-
-browser ──► python -m trader.desk ──► live view of all of the above: quotes and charts,
-                                      the bot's signals/orders, Claude's decisions, guard
-                                      reviews, the Alpaca paper account; ANALYZE and JUDGE;
-                                      the desk autopilot (on/off); local paper portfolios;
-                                      manual ticket
+             ├──► python -m trader.journal (decisions, outcomes)
+             └──► trader MCP server (scan, backtest, options, results, proposals)
+                                      │
+browser ──► python -m trader.desk ◄───┘ proposals wait here for your approval
+              ├── charts, ticket, scanner, backtest, options, alerts, results
+              ├── copilot (Claude with the same tools)
+              ├── news bot and autopilot, on and off
+              └── HALT
 ```
 
 ## Setup
@@ -55,9 +70,22 @@ pip install -r requirements.txt
 cp .env.example .env    # then add your keys; leave TRADER_MODE=review
 ```
 
-Start Claude Code in the project directory (`claude`). When it asks about the
-`robinhood-trading` MCP server from `.mcp.json`, enable it for this project and sign in
-to Robinhood. Order placement needs a Robinhood account with agentic trading enabled.
+To look around first, with simulated prices and no keys:
+
+```bash
+python -m trader.desk demo     # then open http://127.0.0.1:8000/desk
+```
+
+For the copilot, sign in to Claude (it uses a Claude Console account, billed by use):
+
+```bash
+ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
+```
+
+Start Claude Code in the project directory (`claude`). It asks about two MCP servers from
+`.mcp.json`. `trader` is this project's own tools: start Claude Code with the virtual
+environment active so it is found. `robinhood-trading` is Robinhood's: enable it for this
+project and sign in. Order placement needs a Robinhood account with agentic trading enabled.
 
 Check the setup without exposing secrets:
 
@@ -86,10 +114,9 @@ python -m trader.newsbot replay NVDA --hours 48 --model jev-1.16.0
 
 `TRADER_MODE=review` is the default. In this mode the guard blocks every
 `place_*_order` call; Claude reviews the order with `review_equity_order` and records
-what it would have done. Score those decisions each day
-(`python -m trader.journal pending`, then `outcome`) and check
-`python -m trader.journal summary`. Switch `.env` to `TRADER_MODE=live` yourself, and
-only once the record justifies it.
+what it would have done. The desk scores finished days on its own; without it, run
+`python -m trader.performance score`, then `report`. Switch `.env` to `TRADER_MODE=live`
+yourself, and only once the record justifies it.
 
 ## The order guard
 
@@ -155,22 +182,24 @@ decisions so they are scored, but never shorted.
 - `python -m trader.newsbot replay SYMBOL --hours 24` applies the rules to recent
   headlines, never trading or journaling, for tuning thresholds.
 - `run` flattens `NEWSBOT_FLATTEN_MINUTES` before the close, read from Alpaca's clock,
-  so early-close days are covered: on paper it cancels open orders and closes every
-  position; on a live account it closes only the shares the bot itself bought.
-  `python -m trader.newsbot flatten` does the same by hand or as a cron backup.
+  so early-close days are covered: it closes only the shares the bot itself bought, on
+  paper and live alike. `python -m trader.newsbot flatten` does the same by hand or as a
+  cron backup; `flatten --all` closes everything in a paper account.
 - The bot picks its own stocks with `NEWSBOT_SYMBOLS=auto`: every
   `NEWSBOT_UNIVERSE_REFRESH_MINUTES` it rebuilds today's in-play list from Alpaca's
   most-active stocks and top movers (above `TRADER_MIN_PRICE`) plus `TRADER_WATCHLIST`,
   and skips headlines for anything else before calling Jev. If the list cannot be loaded
   it judges nothing; a failed refresh keeps the previous list. A fixed list or empty (all
   market news, one Jev call per one- or two-ticker headline) also work.
-- Its decisions share the journal with Claude's (`mode` is `newsbot-off` or
-  `newsbot-paper`), and `journal summary` does not yet split them.
+- Its decisions share the journal with Claude's (`mode` is `newsbot-off`, `newsbot-paper`
+  or `newsbot-live`). RESULTS and `python -m trader.performance report` keep them apart;
+  `journal summary` does not.
 
-Suggested schedule (weekdays, `CRON_TZ=America/New_York`):
+If the desk runs, it already starts the bot and scores the results. Without the desk, a
+suggested schedule (weekdays, `CRON_TZ=America/New_York`):
 
 ```
-25 9  * * 1-5  cd /path/to/ai-day-trader-agent && timeout 7h .venv/bin/python -m trader.newsbot run >> data/newsbot.log 2>&1
+25 9  * * 1-5  cd /path/to/ai-day-trader-agent && timeout 7h10m .venv/bin/python -m trader.newsbot run >> data/newsbot.log 2>&1
 50 15 * * 1-5  cd /path/to/ai-day-trader-agent && .venv/bin/python -m trader.newsbot flatten >> data/newsbot.log 2>&1
 20 16 * * 1-5  cd /path/to/ai-day-trader-agent && .venv/bin/python -m trader.autopilot score >> data/autopilot.log 2>&1
 40 16 * * 1-5  cd /path/to/ai-day-trader-agent && .venv/bin/python -m trader.autopilot review >> data/autopilot.log 2>&1
@@ -183,7 +212,8 @@ Suggested schedule (weekdays, `CRON_TZ=America/New_York`):
 After the close, `trader.autopilot` starts Claude Code unattended (`claude -p`, with
 `--permission-mode dontAsk` and a short tool allowlist that never includes order placement):
 
-- `score` fills in each pending decision's outcome from the day's close.
+- `score` replays each finished decision on 5-minute bars until its stop, its target or the
+  close, and records SPY's return over the same minutes. No AI is involved.
 - `review` reads the journal and writes `data/runs/<time>-review/report.md`: signals,
   trades, hit rate and return by event type and probability bucket, latency, and proposed
   `NEWSBOT_*` changes with their evidence and sample size. It never edits `.env`; you apply
@@ -193,7 +223,8 @@ After the close, `trader.autopilot` starts Claude Code unattended (`claude -p`, 
 
 ## Real money (Alpaca live)
 
-> **Not proven with real money.** Two independent reviews found defects in stopping,
+> **The built-in rule loses money, and nothing here is proven with real money.** See
+> [docs/EVALUATION.md](docs/EVALUATION.md). Two independent reviews found defects in stopping,
 > closing, limits and access. Those listed in
 > [`FINDINGS.md`](tests/regressions/FINDINGS.md) are fixed and tested, but only against
 > a simulated broker.
@@ -235,8 +266,8 @@ lost, that buy keeps its place for the day, since it may have gone through. The 
 covers one computer: do not trade the same live account from two at once.
 
 Your own holdings are kept out of it: on a live account the news bot and the autopilot
-sell and flatten only shares they bought that day, tracked by their order ids, and "close
-every position" is paper only. Before selling, they cancel their own open orders in that
+sell and flatten only shares they bought that day, tracked by their order ids. Only
+`newsbot flatten --all` closes everything, and only on paper. Before selling, they cancel their own open orders in that
 symbol, wait until each has finished, recount, and never sell more than the account holds.
 If that does not finish in time nothing is sold, the desk or log says so, and the
 pre-close flatten tries again. This is tested against a simulated broker, not yet against
@@ -248,11 +279,56 @@ with `TRADER_MODE=live` and the order guard (see above).
 
 ## Live trading desk
 
-![Live trading desk](docs/images/live-desk.png)
+![The desk with a chart, a study, the ticket and the copilot](docs/images/live-desk.png)
+
+Demo mode: the prices are simulated and the copilot's answer is a scripted example.
 
 ```bash
 python -m trader.desk          # then open http://127.0.0.1:8000/desk
 ```
+
+### The workbench
+
+| Tab | What it does |
+|---|---|
+| **DESK** | Charts with your own studies (type `ema(close, 50)` or `rsi(14) < 30` above the chart), quotes, agent activity, positions and the ticket: market, limit, stop, stop limit and trailing orders, with a target and a stop loss. It shows cost and risk before you send |
+| **SCANNER** | Which stocks meet a condition now, for example `close crosses above vwap and rvol(20) > 2` |
+| **BACKTEST** | Would that rule have made money? After costs, against random entries, against just holding, and on days it was not tuned on. The answer is in plain words |
+| **OPTIONS** | Chain with volatility and Greeks, ten ready-made strategies or your own legs, risk graph, chance of profit. Orders go to the paper account only, and only when the worst case is known |
+| **ALERTS** | A price, or any condition. Tick a box and the copilot looks into it when it fires |
+| **RESULTS** | Each agent's record on real prices: after costs, against SPY, and how likely it is to be luck |
+
+SCANNER and BACKTEST need prices: your Alpaca keys, or Yahoo's free data after
+`pip install yfinance`.
+
+![Backtest of a rule, with its verdict](docs/images/backtest.png)
+
+![An iron condor with its risk graph](docs/images/options.png)
+
+Everything shares one language. `python -m trader.backtest --studies` prints it, and it is
+beside every box that takes it.
+
+**COPILOT** opens at the right of any tab. Ask it something, or give it a job. It reads
+quotes, news, your account and the agents' results, runs scans and backtests, and files
+proposals with its reasons and an honest probability. A proposal expires after 15 minutes.
+On approval the price is checked again, and it can be sent only once. Good to know:
+
+- It needs a Claude account with API access and stops at `COPILOT_MAX_USD_PER_DAY`
+  (default $5).
+- The default model, Claude Opus 5.6, needs an account that allows 30-day data retention.
+  If it declines a request, another Claude model answers instead. Change it with
+  `COPILOT_MODEL`.
+- It runs on your computer, next to your broker keys, and never sends them to Claude. What
+  its tools return (positions, results, news) does go to Claude.
+- Claude Code gets the same tools through the `trader` MCP server. Its proposals land in the
+  same queue.
+- Approval binds these tools only. An agent with a shell on the same computer could call
+  the desk's local address itself.
+
+**HALT TRADING** blocks every buy: news bot, autopilot, copilot, ticket, and Robinhood buys
+in Claude Code. It also cancels this project's unfilled Alpaca buys, and can sell what the
+bot and the autopilot hold. Exits always work. `python -m trader.halt on "reason"` blocks
+the same buys from a terminal, but cancels and sells nothing.
 
 ### The agents run on their own
 
@@ -301,8 +377,9 @@ Everything streams live:
   (the watchlist by default), how often (1 min to 1 hr) and the mode: *signals only*,
   *record trades in a local portfolio*, or *send Alpaca paper orders* (bracket buys with
   the analysis's stop and target, market sells of held shares; long only). Limits from
-  `AUTOPILOT_*` apply before every trade: minimum confidence, daily cap, per-symbol
-  cooldown, minimum price and no entries near the close. `AP ON` / `AP OFF` also work.
+  `AUTOPILOT_*` apply before every buy: minimum confidence, daily cap, per-symbol cooldown,
+  minimum price, open positions, total exposure, a daily loss stop and no entries near the
+  close. Exits are never held back. `AP ON` / `AP OFF` also work.
 - **NEWS BOT tab**: mode, today's stocks, trades against the daily cap, latency and
   rules, and a **PAUSE / RESUME** switch. Paused, the bot keeps judging and journaling
   headlines but places no orders. The bot itself runs on its own; change its rules in
@@ -312,10 +389,11 @@ Everything streams live:
   `python -m trader.portfolios create NAME --cash 10000`) to compare approaches, view one
   in POSITIONS, route the ticket to it, or have the autopilot record into it.
 - **Market and account**: watchlist, ticker tape and candlestick chart (Alpaca, or
-  `DESK_DEMO_MODE=true` for simulated data), news, and the Alpaca paper account's
-  equity, positions and orders (tagged bot, autopilot or manual). In demo mode the desk
-  and its autopilot send nothing to Alpaca; local portfolios still work.
-- **Manual ticket**: market orders to the Alpaca paper account, or a fill recorded at the
+  `python -m trader.desk demo` for simulated data), news, and the Alpaca paper account's
+  equity, positions and orders (tagged bot, autopilot, copilot or manual). In demo mode the
+  desk and its autopilot send nothing to Alpaca; local portfolios still work, in a journal
+  of their own (`journal-demo.db`), so simulated trades never count as results.
+- **Manual ticket**: any order type to the Alpaca account, or a fill recorded at the
   last price in a local portfolio. Manual orders are journaled as desk orders, so the
   daily review can tell them apart from the agents'.
 
@@ -338,7 +416,14 @@ Charts are drawn with [TradingView](https://www.tradingview.com/) Lightweight Ch
 | `python -m trader.journal decide ...` / `list` / `events` / `pending` / `outcome` / `summary` | Journal |
 | `python -m trader.newsbot run` / `replay SYMBOL [--hours H] [--model M]` / `flatten` | Autonomous Alpaca paper news bot |
 | `python -m trader.autopilot score` / `review` / `run` / `check` / `cron` | Claude's scheduled runs |
-| `python -m trader.desk` | Live trading desk at http://127.0.0.1:8000/desk |
+| `python -m trader.desk` / `demo` | Live trading desk at http://127.0.0.1:8000/desk; `demo` uses simulated prices |
+| `python -m trader.backtest --all` / `--strategy NAME` / `--entry "..." [--sweep stop_atr=1,2,3]` / `--studies` | Test a rule on past prices; `--studies` prints the language |
+| `python -m trader.screener "rsi(14) < 30" [--universe liquid] [--timeframe 1Day]` | Stocks that meet a condition |
+| `python -m trader.alerts add SYMBOL --above P` / `--when "..."` / `list` / `check` | Alerts (the desk checks them while it runs) |
+| `python -m trader.options chain SYMBOL` / `build SYMBOL STRATEGY` | Option chain, and a strategy's cost and risk |
+| `python -m trader.performance score` / `report [--days N]` | Replay finished decisions on real bars; results per agent |
+| `python -m trader.copilot "question"` | Ask the copilot from the terminal |
+| `python -m trader.halt on "reason"` / `off` / `status` | Stop every new position, or allow them again |
 | `python -m trader.analysis SYMBOL [--capital C] [--held N]` | Technical + sentiment + dividend analysis with sizing and risk |
 | `python -m trader.portfolios list` / `create NAME [--cash C]` / `show NAME` / `delete NAME` | Local paper portfolios |
 
@@ -350,7 +435,8 @@ python -m pytest
 
 ## Plan
 
-See [docs/PLAN.md](docs/PLAN.md) for what comes next.
+[docs/EVALUATION.md](docs/EVALUATION.md) grades every part and says what to do next.
+[docs/PLAN.md](docs/PLAN.md) has the phases and the original design.
 
 ## Disclaimer
 

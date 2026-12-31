@@ -163,6 +163,13 @@ def journal_path(env: Optional[Dict[str, str]] = None) -> Path:
     return path if path.is_absolute() else PROJECT_ROOT / path
 
 
+def desk_journal_path() -> Path:
+    """Demo mode keeps its own journal, so simulated trades never mix with real results."""
+    path = journal_path()
+    demo = os.getenv("DESK_DEMO_MODE", "").strip().lower() in {"1", "true", "yes", "on"}
+    return path.with_name(f"{path.stem}-demo{path.suffix}") if demo else path
+
+
 def secret(name: str) -> Optional[str]:
     value = os.environ.get(name, "").strip()
     return value or None

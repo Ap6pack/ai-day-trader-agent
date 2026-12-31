@@ -57,6 +57,16 @@ None. Add new ones here as a table of ID, defect, test and severity.
 | O2 | Option *reviews* missed the 100x contract multiplier, so one order was journalled as $6 at review and $600 at placement | follow-up | `tests/test_guard.py::test_option_review_and_placement_record_the_same_notional` |
 | N2 | An unusable `dollar_amount` (`nan`, `inf`, `0`, negative) short-circuited the cap, waving through whatever quantity and price sat beside it | follow-up | `tests/test_guard.py::test_an_unusable_dollar_amount_does_not_short_circuit_the_cap` |
 | N3 | `portfolios.default_capital()` read `TRADING_CAPITAL` without the finite validator that `analysis` applies to the same variable | follow-up | `tests/test_config_numbers.py` |
+| J1 | An exit was refused by the cooldown and the daily cap, limits meant for buys | exits and exposure fix | `test_j1_an_exit_ignores_the_cooldown_and_the_daily_cap` |
+| J2 | Record mode ignored its stops, targets and the close, so its results meant nothing | exits and exposure fix | `test_j2_record_mode_obeys_its_stop_and_target` |
+| J3 | A symbol already held was bought again and again | exits and exposure fix | `test_j3_a_held_symbol_is_not_bought_again` |
+| J4 | No limit on open positions or total exposure | exits and exposure fix | `test_j4_open_positions_and_exposure_are_capped` |
+| J5 | No daily loss stop outside the live account | exits and exposure fix | `test_j5_a_losing_day_stops_new_buys_but_not_exits` |
+| J6 | On paper, the news bot's flatten closed every position in the account | exits and exposure fix | `test_j6_the_news_bot_closes_only_its_own_paper_positions` |
+| J7 | Signals read the bar still forming; 16% changed once it closed | exits and exposure fix | `test_j7_signals_ignore_the_bar_still_forming` |
+| J8 | A dividend could start a day trade that never holds overnight, so never collects it | exits and exposure fix | `test_j8_a_dividend_cannot_lead_a_day_trade` |
+| K1 | A local fill could use a cached price of any age | workbench | `tests/test_workbench.py::test_an_old_cached_price_is_never_used_for_a_fill` |
+| K2 | Demo trades went into the real journal and would have been scored as real | workbench | `tests/test_workbench.py::test_demo_trades_go_to_their_own_journal` |
 
 ## Deliberate properties pinned here
 

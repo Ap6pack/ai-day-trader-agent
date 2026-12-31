@@ -95,16 +95,16 @@ def indicators(bars: Sequence[Dict[str, Any]]) -> Dict[str, Optional[float]]:
     }
 
 
-def technical_signal(bars: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
-    """BUY / SELL / HOLD with strength 0..1 from RSI, MACD and moving averages."""
-    ind = indicators(bars)
-    price = ind["current_price"]
-    if price is None or ind["rsi"] is None:
-        return {"signal": "HOLD", "strength": 0.0, "indicators": ind, "current_price": price,
-                "reason": "Technical: not enough price history"}
+def score_indicators(ind: Dict[str, Optional[float]]) -> Dict[str, Any]:
+    """The house rule: BUY / SELL / HOLD with strength 0..1 from one bar's indicators.
+
+    Kept apart from the indicator arithmetic so the live signal and the backtester
+    (trader.backtest) run the same rule and cannot drift apart."""
+    price, r = ind["current_price"], ind["rsi"]
+    if price is None or r is None:
+        return {"signal": "HOLD", "strength": 0.0, "reason": "Technical: not enough price history"}
     score, net, notes = 0.0, 0, []
 
-    r = ind["rsi"]
     if r < 45:
         net, score = net + 1, score + 0.4
         notes.append(f"RSI {r:.0f} low")
@@ -138,10 +138,11 @@ def technical_signal(bars: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
         signal = "SELL"
     else:
         signal = "HOLD"
-    return {
-        "signal": signal,
-        "strength": round(min(abs(score), 1.0), 3),
-        "indicators": ind,
-        "current_price": price,
-        "reason": f"Technical: {net:+d} net indicators ({', '.join(notes) or 'neutral'})",
-    }
+    return {"signal": signal, "strength": round(min(abs(score), 1.0), 3),
+            "reason": f"Technical: {net:+d} net indicators ({', '.join(notes) or 'neutral'})"}
+
+
+def technical_signal(bars: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+    """BUY / SELL / HOLD with strength 0..1 from RSI, MACD and moving averages."""
+    ind = indicators(bars)
+    return {**score_indicators(ind), "indicators": ind, "current_price": ind["current_price"]}

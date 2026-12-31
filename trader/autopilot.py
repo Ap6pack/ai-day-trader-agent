@@ -2,12 +2,12 @@
 Run the day trader unattended.
 
     python -m trader.autopilot run      # scan, then have Claude analyze the shortlist
-    python -m trader.autopilot score    # after the close: score pending decisions
+    python -m trader.autopilot score    # after the close: score finished decisions (no AI, trader.performance)
     python -m trader.autopilot review   # after scoring: Claude reviews results, proposes tuning
     python -m trader.autopilot check    # show setup and which MCP servers Claude sees
     python -m trader.autopilot cron     # print crontab lines for a trading-day schedule
 
-`run` and `score` start Claude Code non-interactively (`claude -p`) in this
+`run` and `review` start Claude Code non-interactively (`claude -p`) in this
 project, so the order guard hook and the day-trader skill load as usual.
 Claude gets only read-only Robinhood tools, review_equity_order, and the
 project's own trader commands. It is never given the order-placing tools, and
@@ -27,8 +27,8 @@ from datetime import datetime, time, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from trader import alpaca, config, scan
-from trader.journal import MARKET_TZ
+from trader import alpaca, config, performance, scan
+from trader.journal import MARKET_TZ, Journal
 from trader.news_sources import alpaca_configured
 
 RUNS_DIR = config.PROJECT_ROOT / "data" / "runs"
@@ -135,20 +135,12 @@ Finish with a short Markdown report: a table of symbol, action, entry, stop, tar
 one-line thesis, then anything the user should look at."""
 
 
-SCORE_PROMPT = f"""/day-trader
-
-Autopilot scoring run after the close. Nobody is watching this session: do not ask questions.
-{COMMAND_RULES}
-Follow playbook step 6 for every row from `python -m trader.journal pending`, using the closing price of
-each decision's trading day from get_equity_historicals. Then run `python -m trader.journal summary` and
-finish with a short Markdown report of what was scored and the summary figures."""
-
-
 REVIEW_PROMPT = f"""/day-trader
 
 Autopilot review run after scoring. Nobody is watching this session: do not ask questions.
 {COMMAND_RULES}
-You are reviewing the automated news bot (trader.newsbot). Use `python -m trader.journal summary`,
+You are reviewing the automated news bot (trader.newsbot). Use `python -m trader.performance report`
+(results by source after costs, against SPY, with how sure one can be),
 `python -m trader.journal list --limit 200` and `python -m trader.journal events --limit 500`.
 Newsbot decisions have a thesis starting with "[newsbot]" and mode "newsbot-off" or "newsbot-paper";
 newsbot_signal and newsbot_order events carry each signal's probabilities, relevance, materiality,
@@ -163,7 +155,7 @@ Write a short Markdown report:
    when the sample is too small to justify a change. Do not edit any file; the user applies changes."""
 
 # Read-only: the journal, and trader.status for the current NEWSBOT_* settings (never prints secrets).
-REVIEW_TOOLS = [f"Bash({py} -m {command})" for py in PYTHONS for command in ("trader.journal *", "trader.status")]
+REVIEW_TOOLS = [f"Bash({py} -m {command})" for py in PYTHONS for command in ("trader.journal *", "trader.performance report*", "trader.status")]
 
 
 def invoke_claude(prompt: str, run_dir: Path, tools: Optional[List[str]] = None) -> Dict[str, Any]:
@@ -233,11 +225,14 @@ def cmd_run(force: bool, dry_run: bool, now: Optional[datetime] = None) -> int:
 
 def cmd_score(now: Optional[datetime] = None) -> int:
     now = now or datetime.now(timezone.utc)
+    journal = Journal()
+    outcome = performance.score(journal, now)
+    failed = bool(outcome["pending"] and not outcome["scored"] and outcome["errors"])
     run_dir = new_run_dir("score", now)
-    outcome = invoke_claude(SCORE_PROMPT, run_dir)
-    notify("AI Day Trader", "Scoring done" if not outcome["is_error"] else "Scoring run failed")
+    (run_dir / "report.json").write_text(json.dumps({**outcome, "report": performance.report(journal, now=now)}, indent=2))
+    notify("AI Day Trader", "Scoring run failed" if failed else f"Scored {outcome['scored']} decisions")
     print(json.dumps({"run_dir": str(run_dir), **outcome}))
-    return 1 if outcome["is_error"] else 0
+    return 1 if failed else 0
 
 
 def cmd_review(now: Optional[datetime] = None) -> int:
@@ -277,13 +272,15 @@ def cmd_cron() -> int:
         return f"{schedule}  cd {root} && {command} >> {logfile} 2>&1"
 
     print(f"""# AI Day Trader (add with `crontab -e`). Times are US/Eastern, weekdays.
+# Leave out the news bot line if the desk runs the bot (DESK_START_NEWSBOT): two of them
+# compete for Alpaca's one news connection.
 CRON_TZ=America/New_York
 {path_line}
 # News bot: stream from just before the open until it is stopped at 16:35.
 {line("25 9 * * 1-5", f"timeout 7h10m {python} -m trader.newsbot run", newsbot_log)}
-# Close all paper positions before the close.
+# Backup: close the bot's own positions before the close (it does this itself while running).
 {line("50 15 * * 1-5", f"{python} -m trader.newsbot flatten", newsbot_log)}
-# Claude scores the day's decisions, then reviews the bot's results.
+# Score the day's decisions, then have Claude review the bot's results.
 {line("20 16 * * 1-5", f"{python} -m trader.autopilot score", log)}
 {line("40 16 * * 1-5", f"{python} -m trader.autopilot review", log)}
 # Optional: Claude analyzes the scan shortlist during the day (review mode, no orders).

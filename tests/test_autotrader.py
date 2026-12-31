@@ -258,10 +258,10 @@ def test_live_buy_is_capped_by_the_live_order_limit(setup):
     assert len(broker.orders) == 1
 
 
-def test_pre_close_flatten_runs_once_for_broker_modes_only(setup):
+def test_pre_close_flatten_runs_once_a_session(setup):
     trader, journal, portfolios, broker, events, results, calls = setup
     broker.clock = {"is_open": True, "next_close": "2026-09-28T11:08:00-04:00"}  # 8 min away
-    assert trader.maybe_flatten(RunConfig(["NVDA"], 300, "record")) is None
+    assert trader.maybe_flatten(RunConfig(["NVDA"], 300, "signals")) is None
     broker.owned = {"NVDA": 5.0}
     assert trader.maybe_flatten(RunConfig(["NVDA"], 300, "live")) == 1
     assert trader.maybe_flatten(RunConfig(["NVDA"], 300, "live")) is None  # once per session

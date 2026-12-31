@@ -41,7 +41,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
-from trader import config
+from trader import config, halt
 from trader.journal import Journal
 
 EQUITY_ORDER_TOOLS = {"place_equity_order", "place_advanced_order"}
@@ -227,8 +227,12 @@ def evaluate_order(
         return Verdict(False, "Options orders are disabled (set TRADER_ALLOW_OPTIONS=true to enable).")
     if tool in CRYPTO_ORDER_TOOLS and not limits.allow_crypto:
         return Verdict(False, "Crypto orders are disabled (set TRADER_ALLOW_CRYPTO=true to enable).")
+    halted = halt.status()
     if tool in OPTION_ORDER_TOOLS:
-        return _evaluate_option(tool, tool_input, limits, journal, now)
+        verdict = _evaluate_option(tool, tool_input, limits, journal, now)
+        if halted["halted"] and verdict.allowed and OptionOrder.parse(tool_input).opens:
+            return Verdict(False, f"Trading is halted ({halted['reason']}): nothing may open a position.", verdict.notional)
+        return verdict
     symbol = str(tool_input.get("symbol") or "").upper()
     if not symbol:
         return Verdict(False, "Order is missing a symbol.")
@@ -238,6 +242,8 @@ def evaluate_order(
     side = str(tool_input.get("side") or "").lower()
     if side not in ("buy", "sell"):
         return Verdict(False, "Order is missing a buy/sell side.")
+    if side == "buy" and halted["halted"]:
+        return Verdict(False, f"Trading is halted ({halted['reason']}): nothing may open a position.")
 
     notional = order_notional(tool_input)
     if notional is None:
