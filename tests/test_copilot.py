@@ -188,6 +188,14 @@ def test_the_daily_limit_stops_it(api, bot, monkeypatch):
     assert "limit" in bot.ask("More") and len(api.requests) == 1
 
 
+def test_an_answer_stopped_halfway_still_counts_towards_the_daily_limit(api, bot):
+    api.say(text("One. " * 60))
+    bot.ask("Go", lambda e: bot.stop() if e["type"] == "text" and len(e["text"]) > 100 else None)
+    assert bot.transcript[-1]["error"] == "Stopped"
+    assert bot.spent_today() == bot.spent >= 100 * 4 / 1e6, "the question itself is billed in full"
+    assert bot.spent > 100 * 4 / 1e6 + 90 * 20 / 1e6, "and so is what had been written"
+
+
 def test_stop_between_tools_keeps_every_call_answered(api, bot):
     api.say(use("get_quotes", {"symbols": ["F"]}, "a"), use("get_quotes", {"symbols": ["F"]}, "b"), stop="tool_use")
     bot.ask("Go", lambda e: bot.stop() if e["type"] == "tool" else None)

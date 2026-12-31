@@ -17,14 +17,13 @@ import json
 import logging
 import queue
 import threading
-from dataclasses import replace
 from typing import Any, Callable, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, FastAPI, HTTPException
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
-from trader import (alpaca, autotrader, backtest, copilot, halt, market_feed, newsbot, options, orders, performance, proposals,
+from trader import (alpaca, autotrader, backtest, copilot, halt, market_feed, newsbot, options, performance, proposals,
                     screener, studies, tools)
 from trader.alerts import Alerts
 from trader.journal import Journal
@@ -137,14 +136,20 @@ def _refused(exc: Exception) -> HTTPException:
 
 
 def cancel_open_buys() -> Dict[str, List[str]]:
-    """Cancel every unfilled buy this project sent. Protective sell orders are left alone."""
+    """Cancel every open buy this project sent. Protective sell orders are left alone."""
     out: Dict[str, List[str]] = {"cancelled": [], "errors": []}
     for order in alpaca.orders(limit=500, status="open"):
         ours = str(order.get("client_order_id") or "").startswith(OUR_PREFIXES)
         # Multi-leg options orders have no side of their own, and only ever open a position here.
-        if not ours or order.get("side") == "sell" or float(order.get("filled_qty") or 0) > 0:
+        if not ours or order.get("side") == "sell":
             continue
         name = f"{order.get('symbol') or 'options'} {order.get('qty') or ''}".strip()
+        filled = float(order.get("filled_qty") or 0)
+        if filled and order.get("order_class") in ("bracket", "oto"):
+            # Its stop belongs to the same order and would go with it, leaving the shares without one.
+            out["errors"].append(f"{name}: {filled:g} already bought and the rest is still being bought. Cancelling it "
+                                 "would cancel its stop too, so it was left. Cancel it in the order list if you want")
+            continue
         try:
             alpaca.cancel_order(str(order["id"]))
             out["cancelled"].append(name)

@@ -6,7 +6,7 @@ would from a terminal, so a crash in one cannot take down the other. If it
 exits it is restarted with a growing delay (5 s up to 5 min). Exit code 2
 means a setup problem (missing keys, NEWSBOT_EXECUTION not matching the
 Alpaca account): that is reported and not retried, since retrying cannot fix it.
-Output goes to data/newsbot.log.
+Output goes to logs/newsbot.log.
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
-from trader import config
+from trader import config, logs
 
 logger = logging.getLogger("trader.supervisor")
 
@@ -44,7 +44,7 @@ class NewsbotProcess:
         on_change: Callable[[Dict[str, Any]], None] = lambda status: None,
         now: Callable[[], datetime] = _now,
     ) -> None:
-        self.log_path = Path(log_path) if log_path else config.journal_path().with_name("newsbot.log")
+        self.log_path = Path(log_path) if log_path else config.log_dir() / "newsbot.log"
         self.command = command or [sys.executable, "-m", "trader.newsbot", "run"]
         self.popen = popen
         self.on_change = on_change
@@ -105,6 +105,7 @@ class NewsbotProcess:
 
     def _spawn(self) -> None:
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
+        logs.rotate(self.log_path)
         with open(self.log_path, "ab") as log:
             log.write(f"\n--- {self.now().isoformat(timespec='seconds')} starting: news bot ---\n".encode())
             log.flush()

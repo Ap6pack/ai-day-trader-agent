@@ -203,10 +203,10 @@ If the desk runs, it already starts the bot and scores the results. Without the 
 suggested schedule (weekdays, `CRON_TZ=America/New_York`):
 
 ```
-25 9  * * 1-5  cd /path/to/ai-day-trader-agent && timeout 7h10m .venv/bin/python -m trader.newsbot run >> data/newsbot.log 2>&1
-50 15 * * 1-5  cd /path/to/ai-day-trader-agent && .venv/bin/python -m trader.newsbot flatten >> data/newsbot.log 2>&1
-20 16 * * 1-5  cd /path/to/ai-day-trader-agent && .venv/bin/python -m trader.autopilot score >> data/autopilot.log 2>&1
-40 16 * * 1-5  cd /path/to/ai-day-trader-agent && .venv/bin/python -m trader.autopilot review >> data/autopilot.log 2>&1
+25 9  * * 1-5  cd /path/to/ai-day-trader-agent && mkdir -p logs && timeout 7h10m .venv/bin/python -m trader.newsbot run >> logs/newsbot.log 2>&1
+50 15 * * 1-5  cd /path/to/ai-day-trader-agent && mkdir -p logs && .venv/bin/python -m trader.newsbot flatten >> logs/newsbot.log 2>&1
+20 16 * * 1-5  cd /path/to/ai-day-trader-agent && mkdir -p logs && .venv/bin/python -m trader.autopilot score >> logs/autopilot.log 2>&1
+40 16 * * 1-5  cd /path/to/ai-day-trader-agent && mkdir -p logs && .venv/bin/python -m trader.autopilot review >> logs/autopilot.log 2>&1
 ```
 
 `python -m trader.autopilot cron` prints these lines with your real paths.
@@ -269,8 +269,8 @@ buy takes its place in `data/live_orders.db` before it is sent. If Alpaca's answ
 lost, that buy keeps its place for the day, since it may have gone through. The count
 covers one computer: do not trade the same live account from two at once.
 
-Your own holdings are kept out of it: on a live account the news bot and the autopilot
-sell and flatten only shares they bought that day, tracked by their order ids. Only
+Your own holdings are kept out of it: the news bot and the autopilot sell and flatten
+only shares they bought that day, on paper and live alike, tracked by their order ids. Only
 `newsbot flatten --all` closes everything, and only on paper. Before selling, they cancel their own open orders in that
 symbol, wait until each has finished, recount, and never sell more than the account holds.
 If that does not finish in time nothing is sold, the desk or log says so, and the
@@ -333,8 +333,9 @@ On approval the price is checked again, and it can be sent only once. Good to kn
   the desk's local address itself.
 
 **HALT TRADING** blocks every buy: news bot, autopilot, copilot, ticket, and Robinhood buys
-in Claude Code. It also cancels this project's unfilled Alpaca buys, and can sell what the
-bot and the autopilot hold. Exits always work. `python -m trader.halt on "reason"` blocks
+in Claude Code. It also cancels this project's waiting Alpaca buys, and can sell what the
+bot and the autopilot hold. A partly filled buy with a stop attached is left, because its stop
+would go too, and HALT tells you. Exits always work. `python -m trader.halt on "reason"` blocks
 the same buys from a terminal, but cancels and sells nothing.
 
 ### The agents run on their own
@@ -345,7 +346,7 @@ you watch them, step in, or trade yourself:
 - **News bot**: started as its own process and restarted if it ever stops (5 s, backing
   off to 5 min). A setup problem such as missing keys, or `NEWSBOT_EXECUTION` not
   matching the Alpaca account, is shown on the NEWS BOT tab and not retried. Its output
-  goes to `data/newsbot.log`. START / STOP BOT and PAUSE / RESUME TRADING are on the tab.
+  goes to `logs/newsbot.log`. START / STOP BOT and PAUSE / RESUME TRADING are on the tab.
   Don't also run `python -m trader.newsbot run` in a terminal: Alpaca allows one news
   stream per account.
 - **Autopilot**: started with `DESK_AUTOPILOT_MODE` (default `signals`: analyze and
@@ -354,6 +355,10 @@ you watch them, step in, or trade yourself:
   and movers, refreshed every cycle, up to `AUTOPILOT_MAX_SYMBOLS`, plus anything it holds).
   The watchlist on screen is separate. To use only that one, stop the autopilot, empty its
   SYMBOLS box and start it again. That lasts until the desk restarts.
+
+The desk writes what happens to `logs/desk.log`: starts, orders, refusals, warnings and errors.
+Demo mode has its own `logs/desk-demo.log`. A log that reaches 5 MB is renamed to `.log.1`, keys
+are replaced by `***`, and a warning that keeps coming back is written once every ten minutes. `TRADER_LOG_DIR` in `.env` puts the logs somewhere else.
 
 To keep them running around the clock, even after a reboot or crash, install the desk as
 a background service (Linux, systemd):

@@ -104,6 +104,9 @@ def test_cron_schedule_includes_bot_flatten_score_review(capsys):
     for fragment in ("trader.newsbot run", "trader.newsbot flatten", "trader.autopilot score",
                      "trader.autopilot review"):
         assert fragment in out
+    folder = autopilot.config.log_dir()
+    jobs = [line for line in out.splitlines() if "&&" in line]
+    assert len(jobs) == 5 and all(f"mkdir -p {folder} && " in line and f">> {folder}/" in line for line in jobs)
 
 
 def test_scoring_uses_prices_not_claude(monkeypatch, tmp_path, capsys):

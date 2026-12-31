@@ -6,8 +6,9 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
 import pytest
+import requests
 
-from trader import alpaca, newsbot
+from trader import alpaca, desk, newsbot
 from trader.journal import Journal
 from trader.newsbot import Settings
 
@@ -249,6 +250,30 @@ def test_order_rejection_is_not_counted(journal):
     record = bot.handle("ACME", article(), NOW)
     assert "order rejected" in record["blocked"]
     assert journal.count_events_today(newsbot.ORDER_EVENT, now=NOW) == 0
+
+
+def test_an_order_whose_answer_was_lost_counts(journal):
+    """It can be at Alpaca, so the next headline must not buy the same stock again."""
+    class Lost(FakeBroker):
+        def submit_order(self, payload):
+            self.orders.append(payload)
+            raise requests.ReadTimeout("Read timed out")
+    broker = Lost()
+    bot, _ = make_bot(journal, broker=broker)
+    bot.handle("ACME", article(), NOW, news_id=1)
+    second = bot.handle("ACME", article(title="Acme raises guidance"), NOW, news_id=2)
+    assert len(broker.orders) == 1 and "cooldown" in second["blocked"]
+    [row] = events(journal, newsbot.ORDER_EVENT)
+    shown = desk.journal_event(row)
+    assert shown["level"] == "error" and "it may have gone through" in shown["message"]
+
+
+def test_the_desk_says_when_jev_does_not_answer(journal):
+    make_bot(journal, judge=lambda s, a: None)[0].handle("ACME", article(), NOW, news_id=1)
+    shown = desk.journal_event(journal.events(1)[0])
+    assert shown["level"] == "warning" and "Jev did not answer" in shown["message"]
+    make_bot(journal, judge=lambda s, a: judgment(materiality=0.1))[0].handle("ACME", article(), NOW, news_id=2)
+    assert desk.journal_event(journal.events(1)[0])["level"] == "debug"
 
 
 def test_daily_cap(journal):

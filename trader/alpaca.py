@@ -23,7 +23,6 @@ close only what they opened (flatten_owned), never your own holdings.
 from __future__ import annotations
 
 import math
-import os
 import re
 import sqlite3
 import time
@@ -248,6 +247,11 @@ def _definitely_refused(exc: Exception) -> bool:
     """Alpaca answered that it did not take the order. After a timeout or a 5xx it may have."""
     status = getattr(getattr(exc, "response", None), "status_code", None)
     return status is not None and 400 <= status < 500 and status != 408
+
+
+def may_have_arrived(exc: Exception) -> bool:
+    """Sending an order failed without a clear no: it can be at Alpaca all the same."""
+    return isinstance(exc, requests.RequestException) and not _definitely_refused(exc)
 
 
 def _request(method: str, url: str, **kwargs: Any) -> Any:

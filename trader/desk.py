@@ -45,11 +45,12 @@ import hmac
 import json
 import logging
 import os
+import platform
 import statistics
 import time
 from collections import deque
 from contextlib import asynccontextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 from urllib.parse import urlsplit
@@ -62,14 +63,15 @@ from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.responses import JSONResponse
 
-from trader import (alpaca, analysis, autotrader, config, day_end, halt, jev_news, market_feed, newsbot, options, orders,
-                    price_stream, tools, workbench)
+from trader import (alpaca, analysis, autotrader, config, day_end, halt, jev_news, logs, market_feed, newsbot, options,
+                    orders, price_stream, tools, workbench)
 from trader.journal import Journal
 from trader.news_sources import alpaca_configured, get_news_articles
 from trader.portfolios import PortfolioError, Portfolios
 from trader.supervisor import NewsbotProcess
 
 logger = logging.getLogger("trader.desk")
+activity = logging.getLogger("trader.activity")
 
 STATIC_DIR = config.PROJECT_ROOT / "static"
 DEFAULT_WATCHLIST = "SPY,QQQ,AAPL,MSFT,NVDA,TSLA,AMZN,META,GOOGL,AMD"
@@ -172,25 +174,36 @@ def clean_symbols(symbols: Any) -> List[str]:
     return cleaned[:MAX_WATCH]
 
 
+def _seconds(name: str, default: float, lowest: float) -> float:
+    """A polling interval. A value that cannot be used must not stop the polling."""
+    try:
+        return max(lowest, config.env_float(name, default))
+    except ValueError:
+        return default
+
+
 def quote_interval_seconds() -> float:
-    configured = os.getenv("DESK_QUOTE_INTERVAL")
-    if configured:
-        return max(1.0, float(configured))
-    if market_feed.demo_mode_enabled():
-        return 1.0
-    return 2.0 if alpaca_configured() else 10.0
+    default = 1.0 if market_feed.demo_mode_enabled() else 2.0 if alpaca_configured() else 10.0
+    return _seconds("DESK_QUOTE_INTERVAL", default, 1.0)
 
 
 def account_interval_seconds() -> float:
-    return max(3.0, float(os.getenv("DESK_ACCOUNT_INTERVAL", "10")))
+    return _seconds("DESK_ACCOUNT_INTERVAL", 10.0, 3.0)
+
+
+_settings_problem: Optional[str] = None
 
 
 def bot_settings() -> Optional[newsbot.Settings]:
+    global _settings_problem
     try:
-        return newsbot.load_settings()
+        settings, problem = newsbot.load_settings(), None
     except ValueError as exc:
-        logger.warning(f"News bot settings invalid: {exc}")
-        return None
+        settings, problem = None, str(exc)
+    if problem and problem != _settings_problem:    # asked every few seconds, so said once
+        logger.warning(f"News bot settings invalid: {problem}")
+    _settings_problem = problem
+    return settings
 
 
 def _jsonable(value: Any) -> Any:
@@ -320,10 +333,17 @@ def journal_event(row: Any, settings: Optional[newsbot.Settings] = None) -> Opti
         prob = payload.get("probability")
         head = (payload.get("headline") or "")[:110]
         timing = f" · Jev {payload['jev_ms']}ms" if payload.get("jev_ms") is not None else ""
-        if kind == newsbot.ORDER_EVENT:
+        if payload.get("no_answer"):
+            event.update(type="order_failed", level="error", message=(
+                f"BOT BUY {payload.get('qty')} @ {payload.get('price')}: no answer from Alpaca, it may have gone through. "
+                f"Check the order list · {payload['no_answer']}"))
+        elif kind == newsbot.ORDER_EVENT:
             event.update(type="order_submitted", level="success", message=(
                 f"BOT BUY {payload.get('qty')} @ {payload.get('price')} bracket"
                 f" · p={prob:.2f}{timing} · {head}" if prob is not None else f"BOT BUY {head}"))
+        elif payload.get("jev_failed"):
+            event.update(type="news_skip", level="warning",
+                         message=f"NOT JUDGED: Jev did not answer (the reason is in logs/newsbot.log) · {head}")
         elif action == "none":
             event.update(type="news_skip", level="debug", message=f"{payload.get('reason', '')}{timing} · {head}")
         else:
@@ -340,8 +360,13 @@ def journal_event(row: Any, settings: Optional[newsbot.Settings] = None) -> Opti
     if kind == day_end.EVENT:
         event.update(type="flatten", level="system", message=f"DESK {row['detail']}")
         return event
+    if kind == autotrader.FLATTEN_EVENT:
+        event.update(type="flatten", level="system", message=f"AUTO {row['detail']}")
+        return event
     if kind == autotrader.ORDER_EVENT:
-        event.update(type="order_submitted", level="success", message=f"AUTO {row['detail']}")
+        lost = payload.get("status") == "unknown"
+        event.update(type="order_failed" if lost else "order_submitted", level="error" if lost else "success",
+                     message=f"AUTO {row['detail']}")
         return event
     if kind == DESK_ORDER_EVENT:
         ok = payload.get("submitted")
@@ -382,7 +407,7 @@ def decision_event(row: Any) -> Dict[str, Any]:
 def is_autopilot_row(row: Any) -> bool:
     """An event or decision the autopilot journaled; it also streams each one live."""
     if "kind" in row.keys():
-        return row["kind"] == autotrader.ORDER_EVENT
+        return row["kind"] in (autotrader.ORDER_EVENT, autotrader.FLATTEN_EVENT)
     return (row["thesis"] or "").startswith(autotrader.THESIS_PREFIX)
 
 
@@ -549,6 +574,17 @@ def account_snapshot() -> Dict[str, Any]:
 # --- live hub ------------------------------------------------------------------------
 
 
+LOG_LEVELS = {"error": logging.ERROR, "warning": logging.WARNING, "success": logging.INFO, "system": logging.INFO}
+
+
+def log_event(event: Dict[str, Any]) -> None:
+    """Orders, refusals, warnings and errors go to the log too; the screen forgets them."""
+    level = LOG_LEVELS.get(str(event.get("level")))
+    if level:
+        text = " ".join(str(event.get("message") or "").split())    # headlines come from outside: one line each
+        activity.log(level, "%s%s", f"{event['symbol']}: " if event.get("symbol") else "", text)
+
+
 class DeskClient:
     def __init__(self, websocket: WebSocket) -> None:
         self.websocket = websocket
@@ -601,6 +637,7 @@ class Hub:
     def publish(self, event: Dict[str, Any]) -> None:
         """Broadcast a live (non-journal) event; safe to call from worker threads."""
         self.live_events.appendleft(event)
+        log_event(event)
         self.send_threadsafe({"type": "event", "data": event})
 
     def system_event(self, message: str, level: str = "system") -> None:
@@ -655,6 +692,7 @@ class Hub:
                 continue  # already streamed live by the autopilot
             event = journal_event(row, settings)
             if event:
+                log_event(event)
                 await self.broadcast({"type": "event", "data": event})
                 sent += 1
         for row in decisions:
@@ -801,8 +839,7 @@ def create_app(journal: Optional[Journal] = None, background: bool = True,
         if status.get("error"):
             hub.system_event(f"News bot stopped: {status['error']}", level="error")
 
-    proc = newsbot_process or NewsbotProcess(log_path=journal.path.with_name("newsbot.log"),
-                                             on_change=process_changed)
+    proc = newsbot_process or NewsbotProcess(on_change=process_changed)
     hub.newsbot_process = proc
 
     def newsbot_flatten_minutes() -> int:
@@ -1160,7 +1197,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 WorkingDirectory={project_root}
-ExecStart={python} -m trader.desk
+ExecStart="{python}" -m trader.desk
 Restart=always
 RestartSec=10
 # The desk stops the news bot and the autopilot before exiting.
@@ -1180,7 +1217,7 @@ def print_service() -> int:
     print(f"#   systemctl --user daemon-reload")
     print(f"#   systemctl --user enable --now {SERVICE_NAME}")
     print(f"#   loginctl enable-linger $USER      # keep it running when you are logged out")
-    print(f"# Logs: journalctl --user -u {SERVICE_NAME} -f   (news bot: data/newsbot.log)")
+    print(f"# Logs: journalctl --user -u {SERVICE_NAME} -f   (the same is in logs/desk.log; news bot: logs/newsbot.log)")
     print(f"# Stop: systemctl --user stop {SERVICE_NAME}")
     print()
     print(service_unit(sys.executable, config.PROJECT_ROOT), end="")
@@ -1203,14 +1240,31 @@ def main(argv: "tuple[str, ...] | List[str]" = ()) -> int:
     config.load_env()
     if command == "demo":
         os.environ["DESK_DEMO_MODE"] = "true"       # after .env, which overrides the shell
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    host = os.getenv("DESK_HOST", "127.0.0.1")
-    port = int(os.getenv("DESK_PORT", "8000"))
+    demo = market_feed.demo_mode_enabled()
+    log = logs.setup("desk-demo.log" if demo else "desk.log")
+    host = os.getenv("DESK_HOST") or "127.0.0.1"
+    try:
+        port = int(os.getenv("DESK_PORT") or 8000)
+    except ValueError:
+        logger.error("DESK_PORT must be a whole number, got %r", os.getenv("DESK_PORT"))
+        return 2
     if host not in ("127.0.0.1", "localhost", "::1") and desk_token() is None:
         logger.error("DESK_HOST exposes the desk beyond this machine: set DESK_TOKEN first.")
         return 2
     print(f"ADT Desk on http://{host}:{port}/desk")
-    uvicorn.run(create_app(), host=host, port=port, log_level="warning")
+    if log:
+        print(f"Log: {log}")
+    agents = agent_settings()
+    logger.info("Starting on Python %s: %s, autopilot %s, news bot %s", platform.python_version(),
+                "demo mode" if demo else f"Alpaca {alpaca._mode_or_none() or 'not usable'}" if alpaca_configured() else "no Alpaca keys",
+                agents.autopilot_mode, "on" if agents.start_newsbot else "off")
+    try:
+        # Without its own log settings uvicorn uses ours, so a failed request ends up in the file.
+        uvicorn.run(create_app(), host=host, port=port, log_level="warning", log_config=None)
+    except Exception:
+        logger.exception("The desk stopped")
+        return 1
+    logger.info("Stopped")
     return 0
 
 

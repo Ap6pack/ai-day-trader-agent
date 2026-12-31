@@ -59,14 +59,14 @@ class Candidate:
 
 
 def _settings() -> Dict[str, Any]:
-    env = os.environ
+    env = dict(os.environ)
     watchlist = [s.strip().upper() for s in env.get("TRADER_WATCHLIST", "").split(",") if s.strip()]
     return {
         "watchlist": watchlist,
-        "screener_top": int(env.get("TRADER_SCREENER_TOP") or 20),
-        "min_price": float(env.get("TRADER_MIN_PRICE") or 5),
-        "max_symbols": int(env.get("TRADER_SCAN_MAX_SYMBOLS") or 25),
-        "shortlist_size": int(env.get("TRADER_SHORTLIST_SIZE") or 5),
+        "screener_top": config._int(env, "TRADER_SCREENER_TOP", 20),
+        "min_price": config._float(env, "TRADER_MIN_PRICE", 5),
+        "max_symbols": config._int(env, "TRADER_SCAN_MAX_SYMBOLS", 25),
+        "shortlist_size": config._int(env, "TRADER_SHORTLIST_SIZE", 5),
     }
 
 
@@ -219,7 +219,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s",
                         stream=sys.stderr)
-    result = scan()
+    try:
+        result = scan()
+    except ValueError as exc:       # a setting that cannot be used
+        print(str(exc), file=sys.stderr)
+        return 2
     if not args.all:
         result.pop("all")
     print(json.dumps(result, indent=2))

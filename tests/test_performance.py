@@ -83,7 +83,8 @@ def test_repeated_signals_are_one_trade_and_sources_stay_apart(journal):
     for minutes in (0, 5, 10):
         decide(journal, minutes, stop=None, target=None)
     decide(journal, 0, mode="newsbot-paper", stop=None, target=None)
-    decide(journal, 0, action="sell")
+    for minutes in (0, 5):
+        decide(journal, minutes, action="sell")
     performance.score(journal, NOW, history(NVDA=bars([100, 100, 100, 101]), SPY=bars([500] * 4)))
     report = performance.report(journal, now=NOW)
     auto, news = report["sources"]

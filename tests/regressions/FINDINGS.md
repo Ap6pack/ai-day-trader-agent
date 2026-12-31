@@ -25,7 +25,13 @@ python -m pytest tests/regressions/ --runxfail -q    # see every real failure me
 
 ## Open findings
 
-None. Add new ones here as a table of ID, defect, test and severity.
+Both wait for a decision by the owner (`docs/HANDOFF.md`), so there is no `xfail` test that says what
+should happen. They were confirmed by running them.
+
+| ID | Defect | Test | Severity |
+|---|---|---|---|
+| K21 | Shares an agent bought on an earlier day are not sold by anything, if the desk was off at that close | none yet, item 9 | high on a live account |
+| K22 | The Robinhood order guard blocks a sale as well as a buy once the daily limit is reached | none yet, item 10 | medium |
 
 ## Fixed, guarded elsewhere
 
@@ -71,6 +77,20 @@ None. Add new ones here as a table of ID, defect, test and severity.
 | K4 | `TRADER_MIN_PRICE` was not applied to Alpaca's most-active stocks, whose list has no prices, so penny stocks took the agents' places in AUTO | penny stock fix | `tests/test_scan.py::test_a_most_active_penny_stock_is_left_out` |
 | K5 | An options spread showed in the desk's order list with no symbol and no side: Alpaca puts them on the legs only. Found with real paper orders | paper order checks | `tests/test_desk.py::test_the_blotter_names_an_options_spread` |
 | K6 | Shares the autopilot or the news bot had bought were held overnight with no stop if it was stopped, or the autopilot switched to signals, before the close: only a running agent sold them, and their stops are day orders | end-of-day fix | `tests/test_day_end.py` |
+| K7 | The desk kept no log file: what it reported was only on the terminal. The old program's `logs/ai_day_trader.log` was never replaced | logs and full check | `tests/test_logs.py::test_the_desk_writes_its_log_and_uvicorns_errors_to_logs` |
+| K8 | The NewsAPI key was in the web address, so every failed request printed it. Seen in real use | logs and full check | `tests/test_news_sources.py::test_the_newsapi_key_is_never_in_the_address_or_the_log`, `tests/test_logs.py::test_no_key_reaches_the_terminal_or_the_file` |
+| K9 | With its request limit used up, NewsAPI was asked again for every stock, all day | logs and full check | `tests/test_news_sources.py::test_a_used_up_newsapi_plan_is_not_asked_again_for_an_hour` |
+| K10 | On paper, the autopilot sold shares it had not bought: yours, or the news bot's | logs and full check | `tests/test_autotrader.py::test_paper_mode_never_sells_shares_it_did_not_buy` |
+| K11 | A buy whose answer was lost did not count towards the daily limit or the cooldown, though it may have been filled | logs and full check | `tests/test_newsbot.py::test_an_order_whose_answer_was_lost_counts`, `tests/test_autotrader.py::test_a_buy_whose_answer_was_lost_counts_as_an_order` |
+| K12 | One unusable setting, or Alpaca's clock not answering, stopped the sale before the close without a word on the desk | logs and full check | `tests/test_day_end.py::test_a_setting_that_cannot_be_read_does_not_stop_the_sale`, `tests/test_day_end.py::test_the_desk_says_when_alpacas_clock_stays_silent` |
+| K13 | The autopilot could buy after its own sale before the close, if its settings were in the wrong order | logs and full check | `tests/test_autotrader.py::test_it_never_buys_after_its_own_sale_before_the_close` |
+| K14 | HALT left a buy waiting when part of it was already filled | logs and full check | `tests/test_workbench.py::test_halt_cancels_our_open_buys_and_closes_only_agent_positions` |
+| K15 | The desk did not say when Jev was not answering: the news bot judged nothing and looked idle | logs and full check | `tests/test_newsbot.py::test_the_desk_says_when_jev_does_not_answer` |
+| K16 | The autopilot's sale before the close vanished from the activity list after a reload | logs and full check | `tests/test_desk.py::test_the_autopilots_sale_before_the_close_is_still_shown_after_a_restart` |
+| K17 | An unusable price interval stopped the desk's prices, and `trader.status` and the scan crashed on a wrong setting without naming it | logs and full check | `tests/test_desk.py::test_an_interval_that_cannot_be_used_does_not_stop_the_prices`, `tests/test_config_numbers.py` |
+| K18 | A copilot answer that was stopped did not count towards the daily spending limit | logs and full check | `tests/test_copilot.py::test_an_answer_stopped_halfway_still_counts_towards_the_daily_limit` |
+| K19 | RESULTS counted the autopilot's repeated exit signal once per cycle, as if each were a new call | logs and full check | `tests/test_performance.py::test_repeated_signals_are_one_trade_and_sources_stay_apart` |
+| K20 | The service file did not work from a folder with a space in its name | logs and full check | `tests/test_desk.py::test_service_unit_runs_the_desk_and_restarts_it` |
 
 ## Deliberate properties pinned here
 

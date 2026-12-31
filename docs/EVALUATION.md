@@ -88,7 +88,7 @@ before the close, so it could not even have collected the dividend.
 
 - The news bot's signals. That needs Alpaca and Jev keys and weeks of paper trading.
 - The copilot's judgment. It is new, and has never run against the real Claude API here.
-- Real money. Alpaca orders have met a real account on paper only (item 4 of `HANDOFF.md`).
+- Real money. Alpaca orders have met a real account on paper only (see `HANDOFF.md`).
 
 ### Repeat it
 

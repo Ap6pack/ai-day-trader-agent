@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from trader import alpaca, day_end, desk
+from trader import alpaca, autotrader, day_end, desk
 from trader.journal import Journal
 
 CLOSE = datetime(2026, 12, 31, 21, 0, tzinfo=timezone.utc)
@@ -159,3 +159,32 @@ def test_only_the_agents_own_shares_are_sold_and_only_once(tmp_path, monkeypatch
                            Journal(tmp_path / "j.db"), pytest.fail, now=lambda: CLOSE - timedelta(minutes=9))
     watch.check(), watch.check()
     assert [(p["symbol"], p["side"], p["qty"]) for p in sent] == [("NVDA", "sell", "16")]
+
+
+@pytest.mark.parametrize("value", ["nan", "inf"])
+def test_a_setting_that_cannot_be_read_does_not_stop_the_sale(tmp_path, monkeypatch, value):
+    monkeypatch.setenv("AUTOPILOT_FLATTEN_MINUTES", "20")
+    watch = desk.create_app(journal=Journal(tmp_path / "desk.db"), background=False).state.day_end
+    watch.broker, watch.now = Broker(), lambda: CLOSE - timedelta(minutes=9)
+    monkeypatch.setenv("AUTOPILOT_FLATTEN_MINUTES", value)
+    watch.check()
+    assert sorted(symbol for _, symbol in watch.broker.sold) == ["NVDA", "SOXL"]
+
+
+def test_zero_minutes_still_sells_before_the_close(monkeypatch):
+    monkeypatch.setenv("AUTOPILOT_FLATTEN_MINUTES", "0")
+    assert autotrader.Limits.from_env().flatten_minutes == 1
+
+
+def test_the_desk_says_when_alpacas_clock_stays_silent(end):
+    def silent():
+        raise RuntimeError("Alpaca HTTP 503")
+    working, end.broker.market_clock = end.broker.market_clock, silent
+    for minutes in (12, 11.5, 11):
+        end.at(minutes)
+    assert end.told == [], "one missed answer is not worth an alarm"
+    end.at(10.5), end.at(10)
+    [said] = end.told
+    assert "market clock does not answer: Alpaca HTTP 503" in said
+    end.broker.market_clock = working
+    assert end.at(9.5) == ["NVDA", "SOXL"]

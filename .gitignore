@@ -134,6 +134,7 @@ dmypy.json
 
 # Logs
 *.log
+logs/
 
 # Backup files
 *~

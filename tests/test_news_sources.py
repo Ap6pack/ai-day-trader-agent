@@ -105,3 +105,43 @@ def test_get_news_articles_uses_newsapi_without_alpaca_keys(monkeypatch):
 
     monkeypatch.setattr(news_fetcher.requests, "get", fake_get)
     assert news_fetcher.get_news_articles("ACME") == [{"title": "t"}]
+
+
+@pytest.fixture
+def newsapi(monkeypatch):
+    """NewsAPI alone, answering with `status`. The list holds each request as `requests` would send it."""
+    monkeypatch.delenv("ALPACA_API_KEY", raising=False)
+    monkeypatch.setenv("NEWS_API_KEY", "newsapi-key")
+    sent, answer = [], {"status": 200}
+
+    def get(url, params=None, headers=None, timeout=None):
+        sent.append(requests.Request("GET", url, params=params, headers=headers).prepare())
+        response = requests.Response()
+        response.status_code, response.url, response.reason = answer["status"], sent[-1].url, "Too Many Requests"
+        response._content = b'{"articles": []}'
+        return response
+    monkeypatch.setattr(news_fetcher.requests, "get", get)
+    return sent, answer
+
+
+@pytest.mark.parametrize("status", [200, 429, 500])
+def test_the_newsapi_key_is_never_in_the_address_or_the_log(newsapi, caplog, status):
+    sent, answer = newsapi
+    answer["status"] = status
+    news_fetcher.get_news_articles("ACME")
+    assert sent[0].headers["X-Api-Key"] == "newsapi-key"
+    assert "newsapi-key" not in sent[0].url and "newsapi-key" not in caplog.text
+
+
+def test_a_used_up_newsapi_plan_is_not_asked_again_for_an_hour(newsapi, caplog, monkeypatch):
+    sent, answer = newsapi
+    clock = {"now": 50_000.0}
+    monkeypatch.setattr(news_fetcher.time, "monotonic", lambda: clock["now"])
+    answer["status"] = 429
+    for symbol in ("ACME", "NVDA", "AMD"):
+        assert news_fetcher.get_news_articles(symbol) == []
+    assert len(sent) == 1 and caplog.text.count("Not asking again for an hour") == 1
+    clock["now"] += 3601
+    answer["status"] = 200
+    news_fetcher.get_news_articles("ACME")
+    assert len(sent) == 2

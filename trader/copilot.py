@@ -44,6 +44,7 @@ EFFORTS = ("low", "medium", "high", "xhigh", "max")
 MAX_TOKENS = 32_000
 MAX_ROUNDS = 30                 # model calls for one question
 USAGE_EVENT = "copilot_usage"
+CHARS_PER_TOKEN = 3
 BETAS = ["server-side-fallback-2026-07-01", "thinking-display-updates-2026-08-18"]
 # Dollars per million tokens: input, output, cache read, cache write. For the daily limit and the
 # cost shown; the bill is what counts. A model not listed is charged at the highest rates here.
@@ -363,12 +364,27 @@ class Copilot:
                 if attempt == 2:
                     raise RuntimeError("Claude's tool request could not be read") from None
                 continue
-            used = cost_usd(response.model, response.usage)
-            self.spent += used
-            self.desk.journal.log_event(USAGE_EVENT, tool="copilot", detail=response.model, payload={
-                "usd": used, "input": response.usage.input_tokens, "output": response.usage.output_tokens,
-                "cache_read": response.usage.cache_read_input_tokens, "cache_write": response.usage.cache_creation_input_tokens})
+            self._count(response.model, response.usage)
             return response
+
+    def _count(self, name: str, usage: Any) -> None:
+        used = cost_usd(name, usage)
+        self.spent += used
+        self.desk.journal.log_event(USAGE_EVENT, tool="copilot", detail=name, payload={
+            "usd": used, "input": usage.input_tokens, "output": usage.output_tokens,
+            "cache_read": usage.cache_read_input_tokens, "cache_write": usage.cache_creation_input_tokens})
+
+    def _count_unfinished(self, stream: Any) -> None:
+        """An answer that was stopped or broke off is billed as well, so it counts towards the day's limit."""
+        try:
+            so_far = stream.current_message_snapshot
+        except AssertionError:
+            return      # nothing had arrived yet
+        usage = so_far.usage.model_copy()
+        # The exact number of output tokens only comes at the end: estimate from what did arrive.
+        written = sum(len(b.text) for b in so_far.content if b.type == "text")
+        usage.output_tokens = max(usage.output_tokens or 0, written // CHARS_PER_TOKEN)
+        self._count(so_far.model, usage)
 
     def _stream(self, entry: Dict[str, Any], emit: Emit) -> Any:
         note, gap = "", "\n\n" if entry["text"] else ""
@@ -377,20 +393,24 @@ class Copilot:
             thinking={"type": "adaptive", "display": "updates"}, output_config={"effort": effort()},
             cache_control={"type": "ephemeral"}, fallbacks="default", betas=BETAS,
         ) as stream:
-            for event in stream:
-                if self._cancel.is_set():
-                    raise Stopped("Stopped")
-                if event.type == "text":
-                    entry["text"] += gap + event.text
-                    emit({"type": "text", "text": gap + event.text})
-                    gap = ""
-                elif event.type == "thinking" and event.thinking:
-                    note += event.thinking      # a progress note: reasoning itself stays empty
-                elif event.type == "content_block_stop" and note:
-                    entry["steps"].append({"note": note})
-                    emit({"type": "note", "text": note})
-                    note = ""
-            return stream.get_final_message()
+            try:
+                for event in stream:
+                    if self._cancel.is_set():
+                        raise Stopped("Stopped")
+                    if event.type == "text":
+                        entry["text"] += gap + event.text
+                        emit({"type": "text", "text": gap + event.text})
+                        gap = ""
+                    elif event.type == "thinking" and event.thinking:
+                        note += event.thinking      # a progress note: reasoning itself stays empty
+                    elif event.type == "content_block_stop" and note:
+                        entry["steps"].append({"note": note})
+                        emit({"type": "note", "text": note})
+                        note = ""
+                return stream.get_final_message()
+            except Exception:
+                self._count_unfinished(stream)
+                raise
 
     def _use(self, calls: List[Any], entry: Dict[str, Any], emit: Emit) -> List[Dict[str, Any]]:
         steps = [{"tool": c.name, "input": c.input, "status": "running"} for c in calls]

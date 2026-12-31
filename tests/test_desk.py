@@ -646,7 +646,33 @@ def test_the_demo_command_wins_over_the_env_file(monkeypatch):
     assert seen == [True, False]
 
 
+def test_the_autopilots_sale_before_the_close_is_still_shown_after_a_restart(env, journal):
+    journal.log_event(desk.autotrader.FLATTEN_EVENT, tool="autopilot", detail="closed 2 autopilot positions", now=NOW)
+    [event] = desk.recent_events(journal)
+    assert (event["type"], event["message"]) == ("flatten", "AUTO closed 2 autopilot positions")
+    assert desk.is_autopilot_row(journal.events(1)[0]), "it streams this live, so the journal's copy is not sent as well"
+
+
+@pytest.mark.parametrize("value", ["fast", "2,5", "nan", "inf"])
+def test_an_interval_that_cannot_be_used_does_not_stop_the_prices(env, value):
+    env.setenv("DESK_QUOTE_INTERVAL", value)
+    env.setenv("DESK_ACCOUNT_INTERVAL", value)
+    assert desk.quote_interval_seconds() == 10 and desk.account_interval_seconds() == 10
+    env.setenv("DESK_QUOTE_INTERVAL", "0.1")
+    env.setenv("DESK_ACCOUNT_INTERVAL", "30")
+    assert desk.quote_interval_seconds() == 1 and desk.account_interval_seconds() == 30
+
+
+def test_a_wrong_news_bot_setting_is_logged_once_with_its_name(env, caplog):
+    env.setenv("NEWSBOT_ORDER_USD", "lots")
+    for _ in range(3):
+        assert desk.bot_settings() is None
+    assert caplog.text.count("NEWSBOT_ORDER_USD must be a number, got 'lots'") == 1
+    env.setenv("NEWSBOT_ORDER_USD", "500")
+    assert desk.bot_settings().order_usd == 500
+
+
 def test_service_unit_runs_the_desk_and_restarts_it():
     unit = desk.service_unit("/home/me/proj/.venv/bin/python", desk.Path("/home/me/proj"))
-    assert "ExecStart=/home/me/proj/.venv/bin/python -m trader.desk" in unit
+    assert 'ExecStart="/home/me/proj/.venv/bin/python" -m trader.desk' in unit   # quoted: a path can hold spaces
     assert "WorkingDirectory=/home/me/proj" in unit and "Restart=always" in unit

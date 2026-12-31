@@ -31,8 +31,13 @@ All notable changes to this project will be documented in this file.
   move between two polls; the polls go on as before. Tried on a real paper account on
   31 December 2026, next to the news bot's own stream.
 - `docs/HANDOFF.md`: what is left to do, and who can do it.
+- Log files in `logs/` (or `TRADER_LOG_DIR`): `desk.log` has starts, orders, refusals, warnings and
+  errors, `newsbot.log` the news bot's output, `desk-demo.log` demo mode. They stop growing at 5 MB,
+  keys are replaced by `***`, and a warning that keeps coming back is written once every ten minutes. The news bot's log used to be `data/newsbot.log`.
 
 ### Security
+- The desk printed your NewsAPI key in its warnings, because the key was part of the web address.
+  It is sent in a header now, and no log shows a key. **Replace the key you had.**
 - Without `DESK_TOKEN`, another website open in your browser could read the desk's account
   stream, cancel orders, and through DNS rebinding place them. The desk now answers only
   its own page at `localhost` or `127.0.0.1`, and cannot be put in a frame. Any other
@@ -53,6 +58,21 @@ All notable changes to this project will be documented in this file.
   uvicorn 0.58.0, requests 2.34.2, pytest 9.2.0, httpx 0.29.0.
 
 ### Fixed
+- The desk kept no log file. Everything it reported was gone with the terminal.
+- On paper, the autopilot could sell shares it had not bought: yours, or the news bot's. It now sells
+  only its own, as on a live account.
+- An order whose answer from Alpaca is lost now counts towards the daily limit and the cooldown, for
+  the news bot and the autopilot. It may have gone through, and the desk says so.
+- The sale before the close no longer stops because of one unusable setting, and the desk says when
+  Alpaca's market clock does not answer. The autopilot does not buy again after that sale.
+- HALT also cancels a buy that is partly filled. One with a stop attached is left, and HALT says so.
+- The desk says when Jev does not answer, instead of looking as if there were no news.
+- The autopilot's sale before the close stays in the activity list after a reload.
+- A stopped copilot answer counts towards the daily spending limit.
+- RESULTS counts the autopilot's repeated exit signal once per stock and day.
+- NewsAPI is left alone for an hour once its request limit is used up or it refuses the key.
+- A wrong number in `.env` is named. It no longer stops prices or crashes `trader.status`.
+- The service file works from a folder with a space in its name.
 - Shares stayed open overnight with no stop when the autopilot or the news bot was stopped, or the
   autopilot was switched to signals, before the close. The desk now sells what each of them bought
   that day before every close, whether it still runs or not, and says what is still open when you
@@ -120,8 +140,8 @@ All notable changes to this project will be documented in this file.
 - `daytrade_count` from the desk's account data: Alpaca removed it with the PDT rule.
 
 ### Added
-- GitHub Actions runs the tests on every pull request and push to `main`, on Python 3.11, 3.12
-  and 3.13, with no credentials and no `.env`.
+- GitHub Actions runs the tests on every pull request and push to `main`, on Python 3.11 to
+  3.14, with no credentials and no `.env`.
 - `tests/regressions/`: deterministic, offline regression tests for every defect found
   in two independent reviews of `d6e0768`. Each asserts the intended safe behaviour and
   names its finding id; the ones not yet fixed carry `xfail(strict=True)`, so fixing a
@@ -134,7 +154,7 @@ All notable changes to this project will be documented in this file.
   configure a live account mode to exercise real-money code paths.
 - The agents run on their own: `python -m trader.desk` starts the news bot as a
   supervised process (`trader.supervisor`: restarted with backoff if it stops; setup
-  errors reported, not retried; output in `data/newsbot.log`) and starts the autopilot
+  errors reported, not retried; output in `logs/newsbot.log`) and starts the autopilot
   from `DESK_AUTOPILOT_MODE` / `DESK_AUTOPILOT_SYMBOLS`. The NEWS BOT tab shows the
   process and has START / STOP BOT. `python -m trader.desk service` prints a systemd
   user service that keeps the desk and its agents running at boot and after crashes.

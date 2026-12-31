@@ -25,6 +25,7 @@ import subprocess
 import sys
 from datetime import datetime, time, timezone
 from pathlib import Path
+from shlex import quote
 from typing import Any, Dict, List, Optional
 
 from trader import alpaca, config, performance, scan
@@ -261,15 +262,17 @@ def cmd_check() -> int:
 
 
 def cmd_cron() -> int:
-    python = config.PROJECT_ROOT / ".venv" / "bin" / "python"
+    python = quote(str(config.PROJECT_ROOT / ".venv" / "bin" / "python"))
     root = config.PROJECT_ROOT
-    log = root / "data" / "autopilot.log"
+    log = config.log_dir() / "autopilot.log"
     claude = shutil.which("claude")
     path_line = f"PATH={Path(claude).parent}:/usr/local/bin:/usr/bin:/bin" if claude else "# PATH=<dir containing claude>:/usr/bin:/bin"
-    newsbot_log = root / "data" / "newsbot.log"
+    newsbot_log = config.log_dir() / "newsbot.log"
 
     def line(schedule: str, command: str, logfile: Path) -> str:
-        return f"{schedule}  cd {root} && {command} >> {logfile} 2>&1"
+        # Without its folder cron could not open the log, and would skip the command.
+        return (f"{schedule}  cd {quote(str(root))} && mkdir -p {quote(str(logfile.parent))} && "
+                f"{command} >> {quote(str(logfile))} 2>&1")
 
     print(f"""# AI Day Trader (add with `crontab -e`). Times are US/Eastern, weekdays.
 # Leave out the news bot line if the desk runs the bot (DESK_START_NEWSBOT): two of them

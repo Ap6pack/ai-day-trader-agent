@@ -365,30 +365,6 @@ class DemoMarket:
 demo_market = DemoMarket()
 
 
-def demo_candles(symbol: str, intervals: Iterable[str], outputsize: int) -> Dict[str, List[Dict[str, Any]]]:
-    """Simulated candles in the pipeline's fetcher format (newest first)."""
-    interval_map = {"1min": "1Min", "15min": "15Min", "1h": "1Hour"}
-    data = {}
-    for interval in intervals:
-        timeframe = interval_map.get(interval)
-        if not timeframe:
-            data[interval] = []
-            continue
-        bars = demo_market.bars(symbol.upper(), timeframe, max(10, min(outputsize, 1000)))
-        data[interval] = [
-            {
-                "datetime": datetime.fromtimestamp(bar["time"], timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
-                "open": bar["open"],
-                "high": bar["high"],
-                "low": bar["low"],
-                "close": bar["close"],
-                "volume": bar["volume"],
-            }
-            for bar in reversed(bars)
-        ]
-    return data
-
-
 # ----------------------------------------------------------------------
 # Public API
 # ----------------------------------------------------------------------

@@ -16,7 +16,7 @@ import asyncio
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Dict, List, Sequence, Set
+from typing import Any, Callable, List, Sequence, Set
 
 from trader import alpaca, market_feed
 from trader.journal import Journal
@@ -27,6 +27,8 @@ logger = logging.getLogger("trader.day_end")
 
 EVENT = "day_end"
 CHECK_SECONDS = 30
+CLOCK_FAILURES = 4  # in a row before the desk says so, about two minutes
+DEFAULT_MINUTES = 10
 HEAD_START_MINUTES = 2  # an agent that still runs gets this long to do it itself
 
 
@@ -50,6 +52,7 @@ class DayEnd:
                  now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)) -> None:
         self.agents, self.journal, self.tell, self.broker, self.now = agents, journal, tell, broker, now
         self._said: Set[str] = set()
+        self._clock_failures = 0
 
     async def run(self) -> None:
         while True:
@@ -61,12 +64,25 @@ class DayEnd:
             await asyncio.sleep(CHECK_SECONDS)
 
     def check(self) -> None:
-        clock = self.broker.market_clock()
+        try:
+            clock = self.broker.market_clock()
+        except Exception as exc:
+            self._clock_failures += 1
+            logger.warning("Alpaca's market clock did not answer: %s", exc)
+            if self._clock_failures == CLOCK_FAILURES:
+                self.tell(f"Alpaca's market clock does not answer: {exc}. Until it does, the desk cannot sell what the "
+                          "news bot and the autopilot bought before the close. Still trying")
+            return
+        self._clock_failures = 0
         close = _parse_time(clock.get("next_close"))
         if not clock.get("is_open") or close is None:
             return
         for agent in self.agents:
-            minutes = agent.minutes()
+            try:
+                minutes = agent.minutes()
+            except ValueError as exc:   # a setting that cannot be read must not keep the shares overnight
+                logger.warning("Selling the %s's shares %s minutes before the close: %s", agent.name, DEFAULT_MINUTES, exc)
+                minutes = DEFAULT_MINUTES
             if agent.running():
                 minutes = max(1, minutes - HEAD_START_MINUTES)
             if close - self.now() > timedelta(minutes=minutes):

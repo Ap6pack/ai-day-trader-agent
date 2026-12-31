@@ -41,7 +41,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Optional
 
-from trader import alpaca, config, halt, jev_news
+from trader import alpaca, config, halt, jev_news, logs
 from trader.journal import Journal
 from trader.news_sources import _normalize_alpaca, alpaca_configured, get_alpaca_news
 from trader.scan import SYMBOL_RE
@@ -309,7 +309,9 @@ class NewsBot:
             "execution": self.settings.execution,
             "jev_ms": jev_ms,
         }
-        if judgment:
+        if judgment is None:
+            record["jev_failed"] = True
+        else:
             record.update({k: judgment.get(k) for k in (
                 "relevance", "materiality", "p_bullish", "p_bearish", "event_type", "direction", "model")})
 
@@ -347,8 +349,13 @@ class NewsBot:
             try:
                 order = self.broker.submit_order(payload)
             except Exception as exc:
-                record["blocked"] = f"order rejected: {exc}"
-                return self._log(SIGNAL_EVENT, symbol, record, received_at, side=side)
+                if not alpaca.may_have_arrived(exc):
+                    record["blocked"] = f"order rejected: {exc}"
+                    return self._log(SIGNAL_EVENT, symbol, record, received_at, side=side)
+                # It takes its place in the daily limit and starts the cooldown, or the next
+                # headline could buy the same stock again.
+                record.update(qty=qty, order_status="unknown", no_answer=str(exc))
+                return self._log(ORDER_EVENT, symbol, record, received_at, side=side, qty=qty)
             record["order_id"] = (order or {}).get("id")
             record["order_status"] = (order or {}).get("status")
             record["qty"] = qty
@@ -654,8 +661,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     fl = sub.add_parser("flatten", help="Close the bot's own positions")
     fl.add_argument("--all", action="store_true", help="paper account only: close every position in it")
     args = parser.parse_args(argv)
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-                        stream=sys.stderr)
+    logs.setup()
     try:
         if args.command == "flatten":
             return flatten(args.all)

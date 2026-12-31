@@ -24,7 +24,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from trader import config, market_feed
-from trader.backtest import MIN_DAYS, MIN_TRADES, NORMAL, significance
+from trader.backtest import MIN_DAYS, MIN_TRADES, significance
 from trader.journal import MARKET_TZ, Journal, scoring_cutoff
 
 BENCHMARK = "SPY"
@@ -121,6 +121,14 @@ def one_at_a_time(rows: Sequence[Mapping[str, Any]]) -> List[Mapping[str, Any]]:
     return kept
 
 
+def first_each_day(rows: Sequence[Mapping[str, Any]]) -> List[Mapping[str, Any]]:
+    """The autopilot repeats an exit signal every few minutes: one call per stock and day, not dozens."""
+    first: Dict[Any, Mapping[str, Any]] = {}
+    for r in sorted(rows, key=lambda r: r["ts"]):
+        first.setdefault((r["symbol"], _when(r["ts"]).astimezone(MARKET_TZ).date()), r)
+    return list(first.values())
+
+
 def _band(confidence: Optional[float]) -> str:
     if confidence is None:
         return "not given"
@@ -152,7 +160,7 @@ def report(journal: Journal, days: Optional[int] = None, cost_bps: float = COST_
         mine = [r for r in rows if r["mode"] == source]
         buys = [r for r in mine if r["action"] == "buy"]
         trades = one_at_a_time(buys)
-        sells = [r for r in mine if r["action"] == "sell"]
+        sells = first_each_day([r for r in mine if r["action"] == "sell"])
         # A sell or exit was right if the price then fell.
         exits = {"n": len(sells), "right": sum(r["outcome_return"] < 0 for r in sells),
                  "mean_bps": -statistics.fmean(r["outcome_return"] for r in sells) * 1e4 if sells else None}

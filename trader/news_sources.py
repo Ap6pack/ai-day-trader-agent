@@ -10,6 +10,7 @@ when the provider tags tickers.
 """
 
 import re
+import time
 from datetime import datetime, timezone, timedelta
 from html import unescape
 
@@ -25,6 +26,8 @@ DEFAULT_ALPACA_DATA_URL = "https://data.alpaca.markets"
 ALPACA_NEWS_PATH = "/v1beta1/news"
 ALPACA_MAX_LIMIT = 50
 LOOKBACK_HOURS = 24
+NEWSAPI_PAUSE_SECONDS = 3600     # after "too many requests" or a refused key, asking again only repeats it
+_newsapi_again_at = 0.0          # time.monotonic() before which NewsAPI is not asked
 
 _TAG_RE = re.compile(r"<[^>]+>")
 
@@ -88,9 +91,12 @@ def get_newsapi_articles(symbol):
     Fetch news articles for the given symbol from NewsAPI for the last 24 hours.
     Returns a list of articles.
     """
+    global _newsapi_again_at
     api_key = secret("NEWS_API_KEY")
     if not api_key:
         logger.info("NEWS_API_KEY is not set; skipping NewsAPI")
+        return []
+    if time.monotonic() < _newsapi_again_at:
         return []
     base_url = "https://newsapi.org/v2/everything"
     # Same window as Alpaca: older articles decay to ~0 weight under the 6-hour
@@ -102,15 +108,24 @@ def get_newsapi_articles(symbol):
         "from": since,
         "sortBy": "publishedAt",
         "language": "en",
-        "apiKey": api_key
     }
     try:
-        resp = requests.get(base_url, params=params, timeout=10)
+        # The key goes in a header: a web address ends up in error messages.
+        resp = requests.get(base_url, params=params, headers={"X-Api-Key": api_key}, timeout=10)
         resp.raise_for_status()
         return resp.json().get("articles", [])
+    except requests.HTTPError as e:
+        status = e.response.status_code if e.response is not None else None
+        why = {429: "its request limit is used up", 401: "it refused NEWS_API_KEY",
+               426: "the plan does not allow this"}.get(status)
+        if why:
+            _newsapi_again_at = time.monotonic() + NEWSAPI_PAUSE_SECONDS
+            logger.warning(f"NewsAPI: {why} (HTTP {status}). Not asking again for an hour; Alpaca's news goes on")
+        else:
+            logger.warning(f"NewsAPI request failed for {symbol} (HTTP {status})")
     except Exception as e:
-        logger.warning(f"NewsAPI request failed for {symbol}: {e}")
-        return []
+        logger.warning(f"NewsAPI request failed for {symbol}: {type(e).__name__}")
+    return []
 
 
 def get_news_articles(symbol):
@@ -135,6 +150,6 @@ def get_news_articles(symbol):
     else:
         logger.info("ALPACA_API_KEY/ALPACA_SECRET_KEY are not set; skipping Alpaca news")
     articles = get_newsapi_articles(symbol)
-    if secret("NEWS_API_KEY"):
+    if articles:
         logger.info(f"NewsAPI returned {len(articles)} articles for {symbol}")
     return articles

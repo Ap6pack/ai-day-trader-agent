@@ -4,6 +4,7 @@ import asyncio
 from datetime import datetime, timedelta, timezone
 
 import pytest
+import requests
 
 from trader import alpaca
 from trader.autotrader import ORDER_EVENT, AutoTrader, Limits, RunConfig
@@ -146,16 +147,49 @@ def test_record_mode_trades_the_portfolio(setup):
     assert portfolios.get("default")["holdings"] == [] and portfolios.get("default")["realized_pl"] == 50
 
 
-def test_paper_mode_bracket_buy_and_market_sell(setup):
+def test_paper_mode_bracket_buy_and_sale_of_its_own_shares(setup):
     trader, journal, portfolios, broker, events, results, calls = setup
+    broker.owned = {"AMD": 3.0}
     results["AMD"] = decision("AMD", rec="SELL", qty=3)
     trader.run_cycle(RunConfig(["NVDA", "AMD"], 300, "paper"))
-    buy, sell = broker.orders
+    [buy] = broker.orders
     assert buy["order_class"] == "bracket" and buy["qty"] == "5"
     assert buy["stop_loss"] == {"stop_price": "96.0"} and buy["take_profit"] == {"limit_price": "106.0"}
-    assert sell["side"] == "sell" and sell["type"] == "market" and sell["qty"] == "3"
-    assert all(o["client_order_id"].startswith("autopilot-") for o in broker.orders)
+    assert buy["client_order_id"].startswith("autopilot-") and broker.closed == ["AMD"]
     assert calls[0][1] == 20000 and calls[1][2] == 3 and calls[1][3] == "alpaca paper equity"
+
+
+def test_paper_mode_never_sells_shares_it_did_not_buy(setup):
+    """The account holds 3 AMD, bought by hand or by the news bot."""
+    trader, _, _, broker, _, results, calls = setup
+    trader._analyze = trader.analyze
+    trader.analyze = lambda symbol, capital, held, capital_source: {
+        **trader._analyze(symbol, capital, held, capital_source), "recommendation": "SELL", "quantity": int(held)}
+    [outcome] = trader.run_cycle(RunConfig(["AMD"], 300, "paper"))
+    assert broker.positions()[0]["symbol"] == "AMD" and calls[0][2] == 0
+    assert broker.orders == broker.closed == [] and "nothing held to sell" in outcome["reason"]
+
+
+def test_a_buy_whose_answer_was_lost_counts_as_an_order(setup):
+    trader, journal, _, broker, events, _, _ = setup
+
+    def lost(payload):
+        broker.orders.append(payload)
+        raise requests.ReadTimeout("Read timed out")
+    broker.submit_order = lost
+    for _ in range(2):
+        trader.run_cycle(RunConfig(["NVDA"], 300, "paper"))
+    assert len(broker.orders) == 1, "the cooldown must hold: the first order may be at Alpaca"
+    assert journal.count_events_today(ORDER_EVENT, now=NOW, side="buy") == 1
+    assert any(e["type"] == "order_failed" and "may have gone through" in e["message"] for e in events)
+
+
+def test_it_never_buys_after_its_own_sale_before_the_close(setup):
+    trader, _, _, broker, _, _, _ = setup
+    trader.limits = Limits(entry_cutoff_minutes=5, flatten_minutes=30)
+    broker.clock = {"is_open": True, "next_close": "2026-09-28T11:20:00-04:00"}     # in 20 minutes
+    [outcome] = trader.run_cycle(RunConfig(["NVDA"], 300, "paper"))
+    assert broker.orders == [] and "of the close" in outcome["reason"]
 
 
 @pytest.mark.parametrize("result, clock, reason", [

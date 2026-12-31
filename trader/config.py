@@ -78,7 +78,12 @@ def finite(name: str, value: float) -> float:
 
 
 def _float(env: Dict[str, str], name: str, default: float) -> float:
-    return finite(name, float(_get(env, name, str(default))))
+    raw = _get(env, name, str(default))
+    try:
+        value = float(raw)
+    except ValueError:
+        raise ValueError(f"{name} must be a number, got {raw!r}") from None
+    return finite(name, value)
 
 
 def env_float(name: str, default: float, *, strict: bool = False) -> float:
@@ -101,7 +106,11 @@ def env_float(name: str, default: float, *, strict: bool = False) -> float:
 
 
 def _int(env: Dict[str, str], name: str, default: int) -> int:
-    return int(_get(env, name, str(default)))
+    raw = _get(env, name, str(default))
+    try:
+        return int(raw)
+    except ValueError:
+        raise ValueError(f"{name} must be a whole number, got {raw!r}") from None
 
 
 def _bool(env: Dict[str, str], name: str) -> bool:
@@ -160,6 +169,11 @@ def load_sizing(env: Optional[Dict[str, str]] = None) -> Sizing:
 def journal_path(env: Optional[Dict[str, str]] = None) -> Path:
     env = dict(os.environ) if env is None else env
     path = Path(_get(env, "TRADER_JOURNAL_PATH", str(PROJECT_ROOT / "data" / "journal.db")))
+    return path if path.is_absolute() else PROJECT_ROOT / path
+
+
+def log_dir() -> Path:
+    path = Path(_get(dict(os.environ), "TRADER_LOG_DIR", "logs"))
     return path if path.is_absolute() else PROJECT_ROOT / path
 
 

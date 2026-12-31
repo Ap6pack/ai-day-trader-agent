@@ -140,10 +140,11 @@ def test_halt_cancels_our_open_buys_and_closes_only_agent_positions(demo, monkey
     monkeypatch.setenv("DESK_DEMO_MODE", "false")
     monkeypatch.setenv("ALPACA_API_KEY", "k")
     monkeypatch.setenv("ALPACA_SECRET_KEY", "s")
-    order = lambda oid, cid, side="buy", filled="0": {"id": oid, "client_order_id": cid, "side": side, "symbol": "NVDA", "qty": "1", "filled_qty": filled}
+    order = lambda oid, cid, side="buy", filled="0", kind="simple": {"id": oid, "client_order_id": cid, "side": side, "symbol": "NVDA", "qty": "5",
+                                                       "filled_qty": filled, "order_class": kind}
     monkeypatch.setattr(alpaca, "orders", lambda **k: [
         order("1", "newsbot-1"), order("2", "desk-1", "sell"), order("3", "my-own-app"), order("4", "copilot-9"),
-        order("5", "autopilot-1", filled="1"), order("6", "options-1", None)])
+        order("5", "autopilot-1", filled="1", kind="bracket"), order("6", "options-1", None), order("7", "desk-2", filled="2")])
     cancelled, closed = [], []
     monkeypatch.setattr(alpaca, "cancel_order", cancelled.append)
 
@@ -153,7 +154,10 @@ def test_halt_cancels_our_open_buys_and_closes_only_agent_positions(demo, monkey
         return [{"symbol": "AMD"}]
     monkeypatch.setattr(alpaca, "flatten_owned", flatten)
     state = demo.post("/api/desk/halt", json={"halted": True, "reason": "odd fills"}).json()
-    assert cancelled == ["1", "4", "6"] and closed == [] and state["reason"] == "odd fills"
+    assert cancelled == ["1", "4", "6", "7"] and closed == [] and state["reason"] == "odd fills"
+    # Its stop would go with it, so it stays, and the person who pressed HALT is told.
+    [left] = state["errors"]
+    assert left.startswith("NVDA 5: 1 already bought and the rest is still being bought")
     state = demo.post("/api/desk/halt", json={"halted": True, "close": True}).json()
     assert closed == ["newsbot-", "autopilot-"] and state["closed"] == ["AMD", "AMD"]
     assert demo.post("/api/desk/halt", json={"halted": False}).json()["halted"] is False

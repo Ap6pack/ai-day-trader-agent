@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import pytest
 
-from trader import alpaca, autotrader, config, dividends, guard
+from trader import alpaca, autotrader, config, dividends, guard, scan, status
 from trader.journal import Journal
 
 NON_FINITE = ["nan", "NaN", "NAN", "inf", "-inf", "Infinity", "infinity"]
@@ -136,3 +136,24 @@ def test_shipped_defaults_are_unaffected(monkeypatch):
     assert config.load_limits().max_order_usd == 500.0
     assert alpaca.LiveLimits.from_env() == alpaca.LiveLimits(500.0, 3, 200.0)
     assert autotrader.Limits.from_env().min_confidence == 0.5
+
+
+# --- a wrong setting is named, not a traceback --------------------------------
+
+
+@pytest.mark.parametrize("name, value", [("TRADER_MIN_PRICE", "nan"), ("TRADER_MIN_PRICE", "five"), ("TRADER_SCREENER_TOP", "ten"),
+                                         ("TRADER_SCAN_MAX_SYMBOLS", "2.5"), ("TRADER_SHORTLIST_SIZE", "x")])
+def test_the_scan_names_a_setting_it_cannot_use(monkeypatch, name, value):
+    monkeypatch.setenv(name, value)
+    with pytest.raises(ValueError, match=name):
+        scan._settings()
+
+
+def test_status_works_with_a_wrong_setting_and_names_it(monkeypatch, capsys):
+    monkeypatch.setattr(config, "load_env", lambda: None)
+    monkeypatch.setenv("NEWSBOT_ORDER_USD", "lots")
+    assert status.main() == 0
+    assert "NEWSBOT_ORDER_USD must be a number, got 'lots'" in capsys.readouterr().out
+    monkeypatch.setenv("TRADER_MAX_ORDERS_PER_DAY", "many")
+    assert status.main() == 2
+    assert "TRADER_MAX_ORDERS_PER_DAY must be a whole number" in capsys.readouterr().err

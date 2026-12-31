@@ -29,10 +29,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 import threading
 import uuid
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional
 
@@ -48,6 +47,7 @@ ORDER_PREFIX = "autopilot-"
 FLATTEN_CHECK_SECONDS = 30
 MIN_INTERVAL, MAX_INTERVAL = 60, 3600
 ORDER_EVENT = "autopilot_order"
+FLATTEN_EVENT = "flatten"
 THESIS_PREFIX = "[autopilot]"
 
 
@@ -78,7 +78,7 @@ class Limits:
             cooldown_minutes=int(_env("AUTOPILOT_COOLDOWN_MINUTES", 30)),
             min_price=_env("AUTOPILOT_MIN_PRICE", 5.0),
             entry_cutoff_minutes=int(_env("AUTOPILOT_ENTRY_CUTOFF_MINUTES", 15)),
-            flatten_minutes=int(_env("AUTOPILOT_FLATTEN_MINUTES", 10)),
+            flatten_minutes=max(1, int(_env("AUTOPILOT_FLATTEN_MINUTES", 10))),
             max_symbols=max(1, int(_env("AUTOPILOT_MAX_SYMBOLS", 10))),
             max_positions=int(_env("AUTOPILOT_MAX_POSITIONS", 5)),
             max_exposure_pct=_env("AUTOPILOT_MAX_EXPOSURE_PCT", 50.0),
@@ -347,7 +347,7 @@ class AutoTrader:
             self._event("order_failed", None, "error", f"Autopilot pre-close flatten failed: {exc}")
             return None
         detail = f"closed {len(closed)} autopilot positions before the {clock['next_close']} close"
-        self.journal.log_event("flatten", tool="autopilot", detail=detail, payload={"mode": config.mode},
+        self.journal.log_event(FLATTEN_EVENT, tool="autopilot", detail=detail, payload={"mode": config.mode},
                                now=self.now())
         self._event("flatten", None, "system", f"AUTO {detail}")
         return len(closed)
@@ -363,16 +363,12 @@ class AutoTrader:
         })
 
     def _capital_and_held(self, config: RunConfig, symbol: str) -> "tuple[float, float, str]":
-        if config.mode == "live":
-            # Only shares the autopilot bought itself count as held: it never sells your holdings.
+        if config.mode in BROKER_MODES:
+            # Only shares the autopilot bought itself count as held: it never sells yours or the
+            # news bot's, on paper either.
             account = self.broker.account()
             return float(account.get("equity") or 0), self.broker.owned_qty(ORDER_PREFIX, symbol), \
-                "alpaca LIVE equity"
-        if config.mode == "paper":
-            account = self.broker.account()
-            held = next((float(p.get("qty") or 0) for p in self.broker.positions()
-                         if p.get("symbol") == symbol and p.get("side", "long") == "long"), 0.0)
-            return float(account.get("equity") or 0), held, "alpaca paper equity"
+                "alpaca LIVE equity" if config.mode == "live" else "alpaca paper equity"
         self.portfolios.ensure_default()
         name = config.portfolio if config.portfolio in self.portfolios.names() else "default"
         p = self.portfolios.get(name)
@@ -474,8 +470,10 @@ class AutoTrader:
         if price < lim.min_price:
             return f"price ${price:.2f} < ${lim.min_price:.2f}"
         next_close = _parse(clock.get("next_close"))
-        if next_close and next_close - self.now() < timedelta(minutes=lim.entry_cutoff_minutes):
-            return f"within {lim.entry_cutoff_minutes} min of the close"
+        # Never later than its own sale before the close, or it would hold the new shares overnight.
+        cutoff = max(lim.entry_cutoff_minutes, lim.flatten_minutes + 1)
+        if next_close and next_close - self.now() < timedelta(minutes=cutoff):
+            return f"within {cutoff} min of the close"
         if (result.get("held") or 0) > 0:
             return f"already holding {result['held']:g} {symbol}"
         placed = self.journal.count_events_today(ORDER_EVENT, now=self.now(), side="buy")
@@ -555,7 +553,7 @@ class AutoTrader:
                                                        stop=risk.get("stop_loss"), target=risk.get("take_profit"))
                     detail, payload = f"recorded {rec} {qty} {symbol} @ {price} in {config.portfolio}", {"fill": fill}
                 else:
-                    if rec == "SELL" and self.broker.owned_qty(ORDER_PREFIX, symbol) >= 1:
+                    if rec == "SELL":
                         # Its stop and target must go first: left open, they would later sell
                         # the same number of shares again, out of your own.
                         order = self.broker.close_owned(ORDER_PREFIX, symbol)
@@ -566,13 +564,20 @@ class AutoTrader:
                         qty = int(float(order.get("qty") or qty))
                         payload = {"close_owned": symbol, "qty": qty}
                     else:
-                        payload = self._paper_order(result)
+                        payload = self._buy_order(result)
                         order = self.broker.submit_order(payload)
                     label = "LIVE" if config.mode == "live" else "paper"
                     detail = f"{label} {rec} {qty} {symbol} order {str(order.get('id', ''))[:8]}"
                     payload = {"request": payload, "order_id": order.get("id"), "status": order.get("status")}
             except Exception as exc:
-                self._event("order_failed", symbol, "error", f"{symbol}: {rec} {qty} failed - {exc}")
+                problem = f"{symbol}: {rec} {qty} failed - {exc}"
+                if config.mode in BROKER_MODES and alpaca.may_have_arrived(exc):
+                    problem = f"{symbol}: no answer to {rec} {qty}, it may have gone through: {exc}"
+                    # It counts as an order, or the next cycle could buy the same stock again.
+                    self.journal.log_event(ORDER_EVENT, tool="autopilot", symbol=symbol, side=rec.lower(), quantity=qty,
+                                           price=price, detail=problem, now=self.now(),
+                                           payload={"mode": config.mode, "status": "unknown"})
+                self._event("order_failed", symbol, "error", problem)
                 return {"symbol": symbol, "action": "failed", "reason": str(exc)}
             self.journal.log_event(ORDER_EVENT, tool="autopilot", symbol=symbol, side=rec.lower(), quantity=qty,
                                    price=price, notional=round(qty * price, 2), detail=detail,
@@ -583,16 +588,13 @@ class AutoTrader:
             self._event("order_submitted", symbol, "success", f"AUTO {detail}")
             return {"symbol": symbol, "action": rec.lower(), "qty": qty, "detail": detail}
 
-    def _paper_order(self, result: Dict[str, Any]) -> Dict[str, Any]:
+    def _buy_order(self, result: Dict[str, Any]) -> Dict[str, Any]:
         symbol, qty, price = result["symbol"], result["quantity"], result["current_price"]
-        if result["recommendation"] == "SELL":
-            payload = self.broker.market_order_payload(symbol, "sell", qty)
-        else:
-            risk = result.get("risk_parameters") or {}
-            stop, target = risk.get("stop_loss"), risk.get("take_profit")
-            sl_pct = (1 - stop / price) * 100 if stop and stop < price else 1.0
-            tp_pct = (target / price - 1) * 100 if target and target > price else 2.0
-            payload = self.broker.bracket_order_payload(symbol, qty, price, tp_pct, sl_pct)
+        risk = result.get("risk_parameters") or {}
+        stop, target = risk.get("stop_loss"), risk.get("take_profit")
+        sl_pct = (1 - stop / price) * 100 if stop and stop < price else 1.0
+        tp_pct = (target / price - 1) * 100 if target and target > price else 2.0
+        payload = self.broker.bracket_order_payload(symbol, qty, price, tp_pct, sl_pct)
         # Tagged so the desk's blotter can tell autopilot orders from the news bot's and manual ones.
         payload["client_order_id"] = f"{ORDER_PREFIX}{uuid.uuid4()}"
         return payload
