@@ -3,7 +3,7 @@
 Written 31 December 2026, for whoever picks this up next, a person or a Claude session. Updated
 the same day: item 1 is done, and so are the two parts of item 8 that could be built without the
 owner's keys. Items 2 to 7 need the owner. All 740 tests passed on Python 3.11, 3.12 and 3.13,
-and all 741 pass on 3.14 since the paper order checks.
+and all 741 on 3.14 after the paper order checks. The end-of-day fix since then added 11 tests.
 
 [EVALUATION.md](EVALUATION.md) has the grades, the strategy results and the reasons.
 [FINDINGS.md](../tests/regressions/FINDINGS.md) lists every defect already fixed, with its test.

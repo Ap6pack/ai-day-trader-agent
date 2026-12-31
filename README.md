@@ -185,6 +185,10 @@ decisions so they are scored, but never shorted.
   so early-close days are covered: it closes only the shares the bot itself bought, on
   paper and live alike. `python -m trader.newsbot flatten` does the same by hand or as a
   cron backup; `flatten --all` closes everything in a paper account.
+- While the desk runs, it also sells before the close what the news bot and the autopilot bought
+  that day, if you stopped one of them, switched the autopilot to signals or restarted the desk
+  without them. An agent that still runs gets two minutes to do it itself. If the desk is off at
+  the close too, nothing sells them: use HALT TRADING first, or `newsbot flatten` for the news bot.
 - The bot picks its own stocks with `NEWSBOT_SYMBOLS=auto`: every
   `NEWSBOT_UNIVERSE_REFRESH_MINUTES` it rebuilds today's in-play list from Alpaca's
   most-active stocks and top movers (above `TRADER_MIN_PRICE`) plus `TRADER_WATCHLIST`,

@@ -628,8 +628,10 @@ def test_newsbot_process_start_stop_endpoint(env, journal):
         env.setenv("ALPACA_SECRET_KEY", "s")
         env.setenv("TYPESAFE_API_KEY", "t")
         assert c.post("/api/desk/newsbot/process", json={"run": True}).json()["process"]["running"] is True
+        env.setattr(desk.alpaca, "owned_positions", lambda prefix: {"AMD": {"qty": 3}} if prefix == "newsbot-" else {})
         assert c.post("/api/desk/newsbot/process", json={"run": False}).json()["process"]["running"] is False
     assert spy.starts == 1
+    assert any("News bot stopped from the desk. Still open: AMD" in e["message"] for e in app.state.hub.live_events)
 
 
 def test_the_demo_command_wins_over_the_env_file(monkeypatch):

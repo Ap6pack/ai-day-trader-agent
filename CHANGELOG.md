@@ -53,6 +53,10 @@ All notable changes to this project will be documented in this file.
   uvicorn 0.58.0, requests 2.34.2, pytest 9.2.0, httpx 0.29.0.
 
 ### Fixed
+- Shares stayed open overnight with no stop when the autopilot or the news bot was stopped, or the
+  autopilot was switched to signals, before the close. The desk now sells what each of them bought
+  that day before every close, whether it still runs or not, and says what is still open when you
+  stop one. Your own shares are left alone. The desk has to be running (`trader.day_end`).
 - The desk's order list shows an options spread as its stock and "SPREAD". Both were blank.
 - Six news judgment tests failed on Python 3.14, where TypeSafe's SDK compresses its requests and
   the test's fake server could not read them. Real judgments were not affected.

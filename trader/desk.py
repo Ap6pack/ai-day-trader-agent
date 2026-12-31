@@ -62,8 +62,8 @@ from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.responses import JSONResponse
 
-from trader import (alpaca, analysis, autotrader, config, halt, jev_news, market_feed, newsbot, options, orders, price_stream,
-                    tools, workbench)
+from trader import (alpaca, analysis, autotrader, config, day_end, halt, jev_news, market_feed, newsbot, options, orders,
+                    price_stream, tools, workbench)
 from trader.journal import Journal
 from trader.news_sources import alpaca_configured, get_news_articles
 from trader.portfolios import PortfolioError, Portfolios
@@ -336,6 +336,9 @@ def journal_event(row: Any, settings: Optional[newsbot.Settings] = None) -> Opti
         return event
     if kind == newsbot.FLATTEN_EVENT:
         event.update(type="flatten", level="system", message=f"Flatten: {row['detail']}")
+        return event
+    if kind == day_end.EVENT:
+        event.update(type="flatten", level="system", message=f"DESK {row['detail']}")
         return event
     if kind == autotrader.ORDER_EVENT:
         event.update(type="order_submitted", level="success", message=f"AUTO {row['detail']}")
@@ -802,6 +805,16 @@ def create_app(journal: Optional[Journal] = None, background: bool = True,
                                              on_change=process_changed)
     hub.newsbot_process = proc
 
+    def newsbot_flatten_minutes() -> int:
+        settings = bot_settings()
+        return settings.flatten_minutes if settings else newsbot.Settings.flatten_minutes
+
+    closing = day_end.DayEnd([
+        day_end.Agent("news bot", newsbot.ORDER_PREFIX, newsbot_flatten_minutes, lambda: proc.running),
+        day_end.Agent("autopilot", autotrader.ORDER_PREFIX, lambda: autotrader.Limits.from_env().flatten_minutes,
+                      lambda: pilot.running),
+    ], journal, lambda message: hub.system_event(message, level="error"))
+
     async def launch_agents() -> None:
         settings = agent_settings()
         if settings.start_newsbot:
@@ -831,7 +844,8 @@ def create_app(journal: Optional[Journal] = None, background: bool = True,
         hub.loop = asyncio.get_running_loop()
         if background:
             hub.start()
-            hub.tasks += [asyncio.create_task(proc.watch()), *(asyncio.create_task(loop()) for loop in bench.loops())]
+            hub.tasks += [asyncio.create_task(proc.watch()), asyncio.create_task(closing.run()),
+                          *(asyncio.create_task(loop()) for loop in bench.loops())]
         if background if start_agents is None else start_agents:
             await launch_agents()
         yield
@@ -845,6 +859,7 @@ def create_app(journal: Optional[Journal] = None, background: bool = True,
     app.state.hub = hub
     app.state.autopilot = pilot
     app.state.portfolios = portfolios
+    app.state.day_end = closing
 
     def portfolio_view(name: str) -> Dict[str, Any]:
         p = portfolios.get(name)
@@ -993,7 +1008,8 @@ def create_app(journal: Optional[Journal] = None, background: bool = True,
                 hub.system_event("News bot started from the desk")
         else:
             await run_in_threadpool(proc.stop)
-            hub.system_event("News bot stopped from the desk")
+            held = await run_in_threadpool(day_end.held, newsbot.ORDER_PREFIX)
+            hub.system_event(f"News bot stopped from the desk{day_end.still_open(held)}")
         status = await run_in_threadpool(hub.newsbot_snapshot)
         await hub.broadcast({"type": "newsbot", "data": status})
         return status

@@ -36,7 +36,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional
 
-from trader import alpaca, analysis, config, halt, market_feed
+from trader import alpaca, analysis, config, day_end, halt, market_feed
 from trader.journal import Journal
 from trader.portfolios import Portfolios
 
@@ -217,13 +217,18 @@ class AutoTrader:
             return self.status()
 
     async def stop(self, announce: bool = True) -> Dict[str, Any]:
-        """Switch off. Once this returns, the autopilot places no more orders."""
+        """Switch off. Once this returns, the autopilot places no more orders. What it still
+        holds, the desk sells before the close (trader.day_end)."""
         self._off.set()  # before waiting for the lock: a running cycle stops trading now
         async with self._lifecycle:
             await self._halt()
             if announce:
-                self._event("autopilot", None, "system", "Autopilot OFF")
+                held = await asyncio.to_thread(self._held_symbols, self.config) if self._at_broker() else []
+                self._event("autopilot", None, "system", f"Autopilot OFF{day_end.still_open(held)}")
             return self.status()
+
+    def _at_broker(self) -> bool:
+        return self.config is not None and self.config.mode in BROKER_MODES
 
     async def _halt(self) -> None:
         self._off.set()
