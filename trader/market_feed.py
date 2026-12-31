@@ -20,12 +20,16 @@ import os
 import random
 import threading
 import time
-from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Iterable, List, Optional
+from datetime import datetime, time as clock_time, timedelta, timezone
+from typing import Any, Dict, Iterable, List, Optional, Tuple
+from zoneinfo import ZoneInfo
 
 import requests
 
 logger = logging.getLogger(__name__)
+
+MARKET_TZ = ZoneInfo("America/New_York")
+SESSION_OPEN, SESSION_CLOSE = clock_time(9, 30), clock_time(16, 0)
 
 TIMEFRAMES = {
     # desk timeframe: (alpaca timeframe, seconds per bar, lookback days, yahoo period, yahoo interval)
@@ -173,7 +177,8 @@ def _alpaca_bars(symbol: str, timeframe: str, limit: int, headers: Dict[str, str
             "start": start.replace(microsecond=0).isoformat().replace("+00:00", "Z"),
             "end": end.replace(microsecond=0).isoformat().replace("+00:00", "Z"),
             "limit": min(limit, 10000),
-            "adjustment": "raw",
+            # Raw prices show a 10-for-1 split as a 90% crash, which wrecks every indicator.
+            "adjustment": "split",
             "feed": _alpaca_feed(),
             "sort": "desc",
         },
@@ -331,6 +336,31 @@ class DemoMarket:
             prev = close
         return bars
 
+    def history(self, symbol: str, timeframe: str, days: int, now: datetime) -> List[Dict[str, Any]]:
+        """Regular-session bars going back `days`. A random walk with no drift: any strategy
+        that looks good on it is looking at noise."""
+        seconds = TIMEFRAMES[timeframe][1]
+        rng = random.Random(f"{symbol}:{timeframe}:{days}")
+        vol = 0.0012 * math.sqrt(min(seconds, 23400) / 60)
+        price = self.BASE_PRICES.get(symbol, 100.0)
+        bars: List[Dict[str, Any]] = []
+        day = now.astimezone(MARKET_TZ).date() - timedelta(days=days)
+        while day <= now.astimezone(MARKET_TZ).date():
+            if day.weekday() < 5:
+                opened = int(datetime.combine(day, SESSION_OPEN, MARKET_TZ).timestamp())
+                price *= math.exp(rng.gauss(0, vol * 2))
+                for i in range(1 if seconds >= 86400 else math.ceil(23400 / seconds)):
+                    open_ = price
+                    price = open_ * math.exp(rng.gauss(0, vol))
+                    wick = abs(rng.gauss(0, vol / 2)) * price
+                    busy = 1.8 - 1.6 * math.sin(math.pi * (i * seconds % 23400) / 23400)
+                    bars.append({"time": opened + i * seconds, "open": round(open_, 2),
+                                 "high": round(max(open_, price) + wick, 2), "low": round(min(open_, price) - wick, 2),
+                                 "close": round(price, 2),
+                                 "volume": int(rng.uniform(0.5, 1.5) * busy * 50000 * math.sqrt(seconds / 60))})
+            day += timedelta(days=1)
+        return bars
+
 
 demo_market = DemoMarket()
 
@@ -426,3 +456,200 @@ def get_bars(symbol: str, timeframe: str = DEFAULT_TIMEFRAME, limit: int = 300) 
         errors.append(f"yahoo_finance: {exc}")
 
     return {"symbol": symbol, "timeframe": timeframe, "source": None, "bars": [], "errors": errors}
+
+
+# ----------------------------------------------------------------------
+# Bars fit to compute a signal on
+# ----------------------------------------------------------------------
+
+def _bar_end(bar: Dict[str, Any], seconds: int) -> datetime:
+    """When the bar is complete. A daily bar completes at 16:00 ET whatever time it is stamped."""
+    start = datetime.fromtimestamp(bar["time"], timezone.utc)
+    if seconds < 86400:
+        return start + timedelta(seconds=seconds)
+    # Alpaca stamps daily bars at midnight ET, Yahoo at midnight in the exchange's zone.
+    return datetime.combine(start.astimezone(MARKET_TZ).date(), SESSION_CLOSE, MARKET_TZ)
+
+
+def closed_bars(bars: List[Dict[str, Any]], timeframe: str, now: Optional[datetime] = None) -> List[Dict[str, Any]]:
+    """The bars without the one still forming.
+
+    A signal read from a half-finished bar can vanish by the time it closes, so what the
+    desk acted on would not match what the chart, or a backtest, shows afterwards."""
+    now = now or datetime.now(timezone.utc)
+    seconds = TIMEFRAMES[timeframe][1]
+    end = len(bars)
+    while end and _bar_end(bars[end - 1], seconds) > now:
+        end -= 1
+    return bars[:end]
+
+
+def regular_session(bars: List[Dict[str, Any]], timeframe: str) -> List[Dict[str, Any]]:
+    """Intraday bars that overlap 09:30-16:00 ET. Thin pre-market and evening bars distort
+    averages, volume and VWAP."""
+    seconds = TIMEFRAMES[timeframe][1]
+    if seconds >= 86400:
+        return bars
+    keep = []
+    for bar in bars:
+        start = datetime.fromtimestamp(bar["time"], timezone.utc).astimezone(MARKET_TZ)
+        end = start + timedelta(seconds=seconds)
+        if start.weekday() < 5 and start.time() < SESSION_CLOSE and (
+                end.date() > start.date() or end.time() > SESSION_OPEN):
+            keep.append(bar)
+    return keep
+
+
+def signal_bars(feed: Dict[str, Any], now: Optional[datetime] = None) -> List[Dict[str, Any]]:
+    """What signals are computed on: completed bars, regular hours only. The demo market
+    trades around the clock, so its sessions are left alone."""
+    bars = closed_bars(feed.get("bars") or [], feed["timeframe"], now)
+    return bars if feed.get("source") == "demo" else regular_session(bars, feed["timeframe"])
+
+
+# ----------------------------------------------------------------------
+# Many symbols and long histories (scanner, alerts, backtester)
+# ----------------------------------------------------------------------
+
+BATCH_SYMBOLS = 100
+MAX_PAGES = 60
+# Alpaca's free plan serves consolidated (SIP) history once it is 15 minutes old.
+SIP_DELAY = timedelta(minutes=16)
+YAHOO_MAX_DAYS = {"1Min": 7, "5Min": 59, "15Min": 59, "1Hour": 729, "1Day": 36500}
+HISTORY_CACHE_SECONDS = 15 * 60
+_history_cache: Dict[Any, Tuple[float, Dict[str, Any]]] = {}
+_history_lock = threading.Lock()
+
+
+def _alpaca_multi_bars(symbols: List[str], timeframe: str, start: datetime, end: datetime, feed: str,
+                       headers: Dict[str, str], adjustment: str = "split") -> Dict[str, List[Dict[str, Any]]]:
+    out: Dict[str, List[Dict[str, Any]]] = {}
+    for i in range(0, len(symbols), BATCH_SYMBOLS):
+        params = {
+            "symbols": ",".join(symbols[i:i + BATCH_SYMBOLS]), "timeframe": TIMEFRAMES[timeframe][0],
+            "start": start.replace(microsecond=0).isoformat().replace("+00:00", "Z"),
+            "end": end.replace(microsecond=0).isoformat().replace("+00:00", "Z"),
+            "limit": 10000, "adjustment": adjustment, "feed": feed, "sort": "asc",
+        }
+        for page in range(MAX_PAGES):
+            resp = requests.get(f"{_alpaca_data_url()}/v2/stocks/bars", headers=headers, params=params, timeout=20)
+            resp.raise_for_status()
+            body = resp.json() or {}
+            for symbol, rows in (body.get("bars") or {}).items():
+                out.setdefault(symbol, []).extend(
+                    {"time": _to_epoch(b["t"]), "open": float(b["o"]), "high": float(b["h"]), "low": float(b["l"]),
+                     "close": float(b["c"]), "volume": float(b.get("v") or 0)} for b in rows)
+            token = body.get("next_page_token")
+            if not token:
+                break
+            params["page_token"] = token
+        else:
+            raise RuntimeError(f"more than {MAX_PAGES} pages of history: ask for fewer days or symbols")
+    return out
+
+
+def _yahoo_multi_bars(symbols: List[str], timeframe: str, days: int) -> Dict[str, List[Dict[str, Any]]]:
+    import yfinance as yf
+
+    days = min(days, YAHOO_MAX_DAYS[timeframe])
+    start = datetime.now(timezone.utc).date() - timedelta(days=days)
+    frame = yf.download(symbols, start=start.isoformat(), interval=TIMEFRAMES[timeframe][4], auto_adjust=timeframe == "1Day",
+                        progress=False, group_by="ticker", threads=8)
+    out = {}
+    for symbol in symbols:
+        try:
+            rows = frame[symbol].dropna()
+        except KeyError:
+            continue
+        bars = [{"time": int(idx.timestamp()), "open": float(r["Open"]), "high": float(r["High"]),
+                 "low": float(r["Low"]), "close": float(r["Close"]), "volume": float(r["Volume"] or 0)}
+                for idx, r in rows.iterrows()]
+        if bars:
+            out[symbol] = bars
+    return out
+
+
+def get_history(symbols: Iterable[str], timeframe: str = "15Min", days: int = 60,
+                now: Optional[datetime] = None) -> Dict[str, Any]:
+    """Completed regular-hours bars for several symbols: {bars: {symbol: [...]}, source, errors}.
+
+    Prices are adjusted for splits, and daily bars for dividends too, so a holding period
+    earns what an owner earned. Alpaca's consolidated tape comes first (its live free feed,
+    IEX, sees only a few percent of volume), then Yahoo if yfinance is installed."""
+    symbols = [s.upper() for s in dict.fromkeys(symbols) if s]
+    if timeframe not in TIMEFRAMES:
+        raise ValueError(f"Unsupported timeframe {timeframe!r}. Use one of: {', '.join(TIMEFRAMES)}")
+    now = now or datetime.now(timezone.utc)
+    days = max(2, int(days))
+    demo = demo_mode_enabled()
+    key = (tuple(symbols), timeframe, days, demo)
+    with _history_lock:
+        hit = _history_cache.get(key)
+        if hit and time.monotonic() - hit[0] < HISTORY_CACHE_SECONDS:
+            return hit[1]
+    errors: List[str] = []
+    raw: Dict[str, List[Dict[str, Any]]] = {}
+    source = None
+    headers = _alpaca_credentials()
+    if demo:
+        raw, source = {s: demo_market.history(s, timeframe, days, now) for s in symbols}, "demo"
+    elif headers:
+        adjustment = "all" if timeframe == "1Day" else "split"
+        for feed in dict.fromkeys(("sip", _alpaca_feed())):
+            try:
+                raw = _alpaca_multi_bars(symbols, timeframe, now - timedelta(days=days), now - SIP_DELAY, feed,
+                                         headers, adjustment)
+            except Exception as exc:
+                errors.append(f"alpaca {feed}: {exc}")
+                continue
+            if raw:
+                source = f"alpaca_{feed}"
+                break
+    missing = [s for s in symbols if not raw.get(s)]
+    if missing and not demo and not raw:
+        if yahoo_available():
+            try:
+                raw, source = _yahoo_multi_bars(missing, timeframe, days), "yahoo_finance"
+            except Exception as exc:
+                errors.append(f"yahoo_finance: {exc}")
+        else:
+            errors.append("no history source: set Alpaca keys, or pip install yfinance")
+    bars = {s: regular_session(closed_bars(rows, timeframe, now), timeframe) for s, rows in raw.items() if rows}
+    result = {"timeframe": timeframe, "days": days, "source": source if bars else None, "bars": bars,
+              "missing": [s for s in symbols if not bars.get(s)], "errors": errors}
+    if bars:
+        with _history_lock:
+            if len(_history_cache) > 20:
+                _history_cache.clear()
+            _history_cache[key] = (time.monotonic(), result)
+    return result
+
+
+def get_many_bars(symbols: Iterable[str], timeframe: str, limit: int = 300) -> Dict[str, Dict[str, Any]]:
+    """Recent bars for many symbols, each in get_bars' format. One request per hundred
+    symbols on Alpaca, whose free plan allows 200 requests a minute."""
+    symbols = [s.upper() for s in dict.fromkeys(symbols) if s]
+    if timeframe not in TIMEFRAMES:
+        raise ValueError(f"Unsupported timeframe {timeframe!r}. Use one of: {', '.join(TIMEFRAMES)}")
+    out: Dict[str, Dict[str, Any]] = {}
+    headers = _alpaca_credentials()
+    if headers and not demo_mode_enabled():
+        now = datetime.now(timezone.utc)
+        try:
+            many = _alpaca_multi_bars(symbols, timeframe, now - timedelta(days=TIMEFRAMES[timeframe][2]), now,
+                                      _alpaca_feed(), headers)
+            out = {s: {"symbol": s, "timeframe": timeframe, "source": "alpaca", "bars": rows[-limit:]}
+                   for s, rows in many.items() if rows}
+        except Exception as exc:
+            logger.warning(f"Alpaca multi-symbol bars failed: {exc}")
+    rest = [s for s in symbols if s not in out]
+    if rest and headers and out:
+        return out  # Alpaca answered: what it left out has no bars
+    if rest:
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            for feed in pool.map(lambda s: get_bars(s, timeframe, limit), rest):
+                if feed["bars"]:
+                    out[feed["symbol"]] = feed
+    return out
