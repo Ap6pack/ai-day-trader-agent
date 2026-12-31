@@ -29,7 +29,7 @@ from typing import Any, Dict, List, Optional
 
 import requests
 
-from trader import config, jev_news
+from trader import config, jev_news, market_feed
 from trader.news_sources import alpaca_configured, alpaca_data_url, alpaca_headers, get_news_articles
 
 logger = logging.getLogger(__name__)
@@ -113,6 +113,15 @@ def build_universe(settings: Dict[str, Any]) -> Dict[str, Candidate]:
     except Exception as exc:
         logger.warning(f"Alpaca movers screener failed: {exc}")
 
+    # The most-active list comes without prices, and is often led by stocks under a dollar.
+    unpriced = [s for s, c in candidates.items() if c.price is None and "watchlist" not in c.sources]
+    try:
+        for symbol, quote in market_feed.get_quotes(unpriced).items():
+            candidates[symbol].price = quote["last"]
+    except Exception as exc:
+        logger.warning(f"Prices for the most-active stocks failed: {exc}")
+
+    # One without any price stays: the agents check the price again before each order.
     min_price = settings["min_price"]
     return {
         s: c for s, c in candidates.items()

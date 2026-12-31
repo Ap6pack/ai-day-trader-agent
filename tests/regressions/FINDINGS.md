@@ -68,6 +68,7 @@ None. Add new ones here as a table of ID, defect, test and severity.
 | K1 | A local fill could use a cached price of any age | workbench | `tests/test_workbench.py::test_an_old_cached_price_is_never_used_for_a_fill` |
 | K2 | Demo trades went into the real journal and would have been scored as real | workbench | `tests/test_workbench.py::test_demo_trades_go_to_their_own_journal` |
 | K3 | After an update, a browser could show the new page with old styles and scripts: broken layout, and HALT TRADING did nothing | stale page fix | `tests/test_desk.py::test_an_updated_desk_never_shows_with_old_styles_and_scripts` |
+| K4 | `TRADER_MIN_PRICE` was not applied to Alpaca's most-active stocks, whose list has no prices, so penny stocks took the agents' places in AUTO | penny stock fix | `tests/test_scan.py::test_a_most_active_penny_stock_is_left_out` |
 
 ## Deliberate properties pinned here
 
