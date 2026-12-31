@@ -25,6 +25,11 @@ All notable changes to this project will be documented in this file.
   replaces Claude looking up closing prices.
 - **HALT** (`trader.halt`): stops every new position everywhere, Robinhood buys included.
 - `docs/EVALUATION.md`: every part graded, the strategies tested on real prices.
+- The copilot's conversation survives a restart of the desk. It is kept in the journal
+  database until NEW erases it.
+- Streamed prices (`trader.price_stream`), off unless `DESK_STREAM_SYMBOLS` is set. Prices then
+  move between two polls; the polls go on as before. Tested against a stand-in for Alpaca only.
+- `docs/HANDOFF.md`: what is left to do, and who can do it.
 
 ### Security
 - Without `DESK_TOKEN`, another website open in your browser could read the desk's account
@@ -41,7 +46,9 @@ All notable changes to this project will be documented in this file.
   answered, `trader.status` shows the configured one, and `newsbot replay --model` compares
   versions.
 - Alpaca errors show Alpaca's own reason, code and request id, not only the HTTP status.
-- Dependencies updated: typesafe-sdk 0.7.6, websockets 17.4, fastapi 0.168.4,
+- When Claude does not accept a request, the copilot says why and to press NEW if it happens
+  again.
+- Dependencies updated: typesafe-sdk 0.7.6, websockets 17.4, fastapi 0.170.8,
   uvicorn 0.58.0, requests 2.34.2, pytest 9.2.0, httpx 0.29.0.
 
 ### Fixed
