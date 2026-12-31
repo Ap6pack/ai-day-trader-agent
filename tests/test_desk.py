@@ -65,6 +65,16 @@ def test_desk_page_and_assets_are_served(env, journal):
         assert c.get("/static/js/desk-api.js").status_code == 200
 
 
+def test_an_updated_desk_never_shows_with_old_styles_and_scripts(env, journal):
+    """A browser that reused old scripts with the new page left HALT TRADING dead."""
+    with client_for(journal) as c:
+        for path in ("/desk", "/static/css/desk.css", "/static/js/desk.js", "/static/js/workbench.js"):
+            assert c.get(path).headers["cache-control"] == "no-cache", path
+        script = c.get("/static/js/desk.js")
+        again = c.get("/static/js/desk.js", headers={"If-None-Match": script.headers["etag"]})
+        assert again.status_code == 304 and again.headers["cache-control"] == "no-cache"  # unchanged: not sent again
+
+
 def test_no_token_needed_by_default(env, journal):
     with client_for(journal) as c:
         assert c.get("/api/desk/auth").json() == {"auth_required": False}

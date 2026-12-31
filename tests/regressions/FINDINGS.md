@@ -67,6 +67,7 @@ None. Add new ones here as a table of ID, defect, test and severity.
 | J8 | A dividend could start a day trade that never holds overnight, so never collects it | exits and exposure fix | `test_j8_a_dividend_cannot_lead_a_day_trade` |
 | K1 | A local fill could use a cached price of any age | workbench | `tests/test_workbench.py::test_an_old_cached_price_is_never_used_for_a_fill` |
 | K2 | Demo trades went into the real journal and would have been scored as real | workbench | `tests/test_workbench.py::test_demo_trades_go_to_their_own_journal` |
+| K3 | After an update, a browser could show the new page with old styles and scripts: broken layout, and HALT TRADING did nothing | stale page fix | `tests/test_desk.py::test_an_updated_desk_never_shows_with_old_styles_and_scripts` |
 
 ## Deliberate properties pinned here
 

@@ -2,7 +2,7 @@
 
 Written 31 December 2026, for whoever picks this up next, a person or a Claude session. Updated
 the same day: item 1 is done, and so are the two parts of item 8 that could be built without the
-owner's keys. Items 2 to 7 need the owner. All 737 tests pass on Python 3.11, 3.12 and 3.13.
+owner's keys. Items 2 to 7 need the owner. All 738 tests pass on Python 3.11, 3.12 and 3.13.
 
 [EVALUATION.md](EVALUATION.md) has the grades, the strategy results and the reasons.
 [FINDINGS.md](../tests/regressions/FINDINGS.md) lists every defect already fixed, with its test.
