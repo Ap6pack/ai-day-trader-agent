@@ -435,6 +435,7 @@ python -m pytest
 
 ## Plan
 
+[docs/HANDOFF.md](docs/HANDOFF.md) lists what is left to fix, ready to pick up.
 [docs/EVALUATION.md](docs/EVALUATION.md) grades every part and says what to do next.
 [docs/PLAN.md](docs/PLAN.md) has the phases and the original design.
 
