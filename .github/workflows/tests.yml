@@ -31,4 +31,4 @@ jobs:
       - run: pip install -r requirements.txt
       # The tests use fakes: no API keys, no orders.
       - run: python -m pytest
-      - run: node --check static/js/desk.js && node --check static/js/desk-api.js
+      - run: node --check static/js/desk.js && node --check static/js/desk-api.js && node --check static/js/workbench.js

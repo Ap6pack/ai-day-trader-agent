@@ -97,6 +97,19 @@ def setup(tmp_path):
     return trader, journal, portfolios, broker, events, results, calls
 
 
+def test_switching_off_says_what_it_still_holds(setup):
+    trader, _, _, broker, events, _, _ = setup
+
+    async def on_and_off(mode):
+        await trader.start(RunConfig(["NVDA"], 300, mode))
+        await trader.stop()
+        return [e["message"] for e in events if e["type"] == "autopilot"][-1]
+
+    broker.owned = {"SOXL": 102.0, "NVDA": 16.0}
+    assert "Still open: NVDA, SOXL. The desk sells what it bought before the close" in asyncio.run(on_and_off("paper"))
+    assert asyncio.run(on_and_off("signals")) == "Autopilot OFF"
+
+
 def test_config_validation():
     assert RunConfig(["nvda", " amd "], 300, "paper").validate().symbols == ["NVDA", "AMD"]
     assert RunConfig(["NVDA"], 300, "live").validate().mode == "live"
@@ -258,10 +271,10 @@ def test_live_buy_is_capped_by_the_live_order_limit(setup):
     assert len(broker.orders) == 1
 
 
-def test_pre_close_flatten_runs_once_for_broker_modes_only(setup):
+def test_pre_close_flatten_runs_once_a_session(setup):
     trader, journal, portfolios, broker, events, results, calls = setup
     broker.clock = {"is_open": True, "next_close": "2026-09-28T11:08:00-04:00"}  # 8 min away
-    assert trader.maybe_flatten(RunConfig(["NVDA"], 300, "record")) is None
+    assert trader.maybe_flatten(RunConfig(["NVDA"], 300, "signals")) is None
     broker.owned = {"NVDA": 5.0}
     assert trader.maybe_flatten(RunConfig(["NVDA"], 300, "live")) == 1
     assert trader.maybe_flatten(RunConfig(["NVDA"], 300, "live")) is None  # once per session

@@ -20,13 +20,13 @@
     news_signal: 'signal', news_skip: 'signal', judgment: 'signal', decision: 'signal',
     analysis_started: 'signal', strategy_signal: 'signal',
     order_submitted: 'order', order_failed: 'order', order_cancelled: 'order', order_skipped: 'order',
-    flatten: 'order', guard: 'order',
+    flatten: 'order', guard: 'order', alert: 'signal', halt: 'order',
   };
   const EVENT_TAG = {
     news_signal: 'JEV', news_skip: 'PASS', judgment: 'JUDGE', decision: 'CALL',
     analysis_started: 'SCAN', strategy_signal: 'STRAT', analysis_error: 'ERR', autopilot: 'AUTO', system: 'SYS',
     order_submitted: 'ORDER', order_failed: 'REJ', order_cancelled: 'CXL', order_skipped: 'SKIP',
-    flatten: 'FLAT', guard: 'GUARD',
+    flatten: 'FLAT', guard: 'GUARD', alert: 'ALERT', halt: 'HALT',
   };
   const MODE_LABEL = { signals: 'SIGNALS ONLY', record: 'LOCAL PORTFOLIO', paper: 'ALPACA PAPER ORDERS', live: 'LIVE ORDERS · REAL MONEY' };
 
@@ -46,7 +46,9 @@
     symbol: null,
     tf: store.get('adt_desk_tf', '5Min'),
     bars: [],
+    barsFor: '',
     barsSource: null,
+    study: store.get('adt_desk_study', ''),
     decisions: {},
     events: [],
     feedFilter: 'all',
@@ -178,6 +180,7 @@
     S.watchlist = store.get('adt_desk_watchlist', null) || S.config.watchlist.slice();
     buildTimeframes();
     syncIndicatorButtons();
+    $('study-input').value = S.study;
     initChart();
     renderWatchlist();
     setAutoTab(S.autoTab);
@@ -256,6 +259,7 @@
       case 'autopilot': setAutopilot(msg.data); break;
       case 'newsbot_process': if (S.newsbot) setNewsbot({ ...S.newsbot, process: msg.data }); break;
     }
+    window.Workbench?.message(msg);
   }
 
   /* ═══ Quotes ═══ */
@@ -385,7 +389,10 @@
 
   /* ═══ Chart ═══ */
   let chart, candles, volumeSeries, smaSeries, emaSeries, vwapSeries;
+  let studySeries, studyPane;
   let levelLines = [];
+  // Told apart by colour-blind readers too (checked); the custom study is neutral.
+  const LINE = { sma: '#c98500', ema: '#3987e5', vwap: '#d55181', study: '#d5dce4' };
 
   function initChart() {
     const LC = window.LightweightCharts;
@@ -407,9 +414,13 @@
     volumeSeries = chart.addHistogramSeries({ priceScaleId: 'vol', priceFormat: { type: 'volume' }, lastValueVisible: false, priceLineVisible: false });
     chart.priceScale('vol').applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
     const line = (color) => chart.addLineSeries({ color, lineWidth: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
-    smaSeries = line('#ff9f1a');
-    emaSeries = line('#4aa8ff');
-    vwapSeries = line('#b48cff');
+    smaSeries = line(LINE.sma);
+    emaSeries = line(LINE.ema);
+    vwapSeries = line(LINE.vwap);
+    studySeries = line(LINE.study);
+    studyPane = line(LINE.study);
+    studyPane.applyOptions({ priceScaleId: 'study', lastValueVisible: true });
+    chart.priceScale('study').applyOptions({ scaleMargins: { top: 0.72, bottom: 0.02 } });
     chart.subscribeCrosshairMove(renderLegend);
   }
 
@@ -447,21 +458,26 @@
     if (!chart) return;
     const req = ++barsReq;
     const sym = S.symbol, tf = S.tf;
-    chartMessage(`Loading ${sym} ${TF_LABEL[tf]}…`);
+    // The minute refresh of the same chart keeps the zoom and the position.
+    const same = S.bars.length && S.barsFor === `${sym} ${tf}`;
+    if (!same) chartMessage(`Loading ${sym} ${TF_LABEL[tf]}…`);
     try {
       const res = await API.getDeskBars(sym, tf, 400);
       if (req !== barsReq) return;
+      if (same && !(res.bars || []).length) return;
       S.bars = res.bars || [];
+      S.barsFor = `${sym} ${tf}`;
       S.barsSource = res.source;
       if (!S.bars.length) {
-        candles.setData([]); volumeSeries.setData([]); drawStudies();
+        candles.setData([]); volumeSeries.setData([]); drawStudies(); clearStudy();
         chartMessage(`No bars for ${sym}. ${(res.errors || []).join(' · ')}`);
         return;
       }
       chartMessage('');
-      drawBars(true);
+      drawBars(!same);
+      plotStudy();
     } catch (err) {
-      if (req === barsReq) chartMessage(`Chart data error: ${err.message}`);
+      if (req === barsReq && !same) chartMessage(`Chart data error: ${err.message}`);
     }
   }
   setInterval(() => { if (S.symbol && !document.hidden) loadBars(); }, 60000);
@@ -507,6 +523,41 @@
     vwapSeries.setData(S.indicators.vwap && S.tf !== '1Day' ? vwap(S.bars) : []);
   }
 
+  /* A study in the desk's own language. Numbers near the price are drawn over the bars, others
+     (RSI, volume ratios) on a scale of their own below; a condition marks the bars where it is true. */
+  function clearStudy() {
+    if (!chart) return;
+    studySeries.setData([]); studyPane.setData([]); candles.setMarkers([]);
+  }
+  async function plotStudy() {
+    if (!chart || !S.study) return clearStudy();
+    const [text, sym, tf] = [S.study, S.symbol, S.tf];
+    try {
+      const got = await API.plotStudy(sym, tf, text, 400);
+      if (S.study !== text || S.symbol !== sym || S.tf !== tf || !S.bars.length) return;
+      clearStudy();
+      const shown = new Set(S.bars.map((b) => b.time));
+      const values = got.values.filter((v) => shown.has(v.time));
+      if (got.condition) {
+        candles.setMarkers(values.map((v) => ({ time: chartTime(v.time), position: 'belowBar', shape: 'arrowUp', color: LINE.study, size: 1 })));
+        return;
+      }
+      const price = S.bars[S.bars.length - 1].close;
+      const near = values.length && values.filter((v) => v.value > price * 0.5 && v.value < price * 2).length > values.length * 0.8;
+      (near ? studySeries : studyPane).setData(values.map((v) => ({ time: chartTime(v.time), value: v.value })));
+    } catch (err) {
+      clearStudy();
+      toast(`Study: ${err.message}`, 5000);
+    }
+  }
+  function setStudy(text) {
+    S.study = (text || '').trim();
+    store.set('adt_desk_study', S.study);
+    $('study-input').value = S.study;
+    plotStudy(); renderLegend();
+  }
+  $('study-form').addEventListener('submit', (e) => { e.preventDefault(); setStudy($('study-input').value); });
+
   function drawLevels() {
     if (!candles) return;
     levelLines.forEach((l) => candles.removePriceLine(l));
@@ -540,9 +591,10 @@
       <span>O <b>${px(bar.open)}</b></span><span>H <b>${px(bar.high)}</b></span>
       <span>L <b>${px(bar.low)}</b></span><span>C <b class="${d}">${px(bar.close)}</b></span>
       <span>V <b>${vol(bar.volume)}</b></span>
-      ${S.indicators.sma ? '<span style="color:#ff9f1a">SMA20</span>' : ''}
-      ${S.indicators.ema ? '<span style="color:#4aa8ff">EMA9</span>' : ''}
-      ${S.indicators.vwap && S.tf !== '1Day' ? '<span style="color:#b48cff">VWAP</span>' : ''}`;
+      ${S.indicators.sma ? `<span><i class="key" style="background:${LINE.sma}"></i>SMA20</span>` : ''}
+      ${S.indicators.ema ? `<span><i class="key" style="background:${LINE.ema}"></i>EMA9</span>` : ''}
+      ${S.indicators.vwap && S.tf !== '1Day' ? `<span><i class="key" style="background:${LINE.vwap}"></i>VWAP</span>` : ''}
+      ${S.study ? `<span><i class="key" style="background:${LINE.study}"></i>${esc(S.study)}</span>` : ''}`;
   }
 
   // Fold each streaming quote into the forming bar so the chart ticks live.
@@ -800,7 +852,7 @@
     if (!snap?.connected) {
       $('t-equity').textContent = '—'; $('t-daypl').textContent = '—'; $('t-bp').textContent = '—';
       if (S.posSource === 'alpaca') {
-        $('pos-body').innerHTML = `<tr><td colspan="6" class="empty">${esc(snap?.message || '—')}</td></tr>`;
+        $('pos-body').innerHTML = `<tr><td colspan="7" class="empty">${esc(snap?.message || '—')}</td></tr>`;
         $('pos-upl').innerHTML = '';
       }
       $('orders-body').innerHTML = `<tr><td colspan="8" class="empty">${esc(snap?.message || '—')}</td></tr>`;
@@ -847,8 +899,9 @@
         <td style="color:var(--amber);font-weight:700">${esc(p.symbol)}</td><td class="r">${p.qty}</td>
         <td class="r">${px(p.avg_entry_price)}</td><td class="r">${px(p.current_price)}</td>
         <td class="r ${dir(p.unrealized_pl)}">${money(p.unrealized_pl, true)}</td>
-        <td class="r ${dir(p.unrealized_plpc)}">${signed(p.unrealized_plpc, 2, '%')}</td></tr>`;
-    }).join('') : '<tr><td colspan="6" class="empty">Flat — no open positions</td></tr>';
+        <td class="r ${dir(p.unrealized_plpc)}">${signed(p.unrealized_plpc, 2, '%')}</td>
+        <td class="r"><button type="button" class="exit" data-exit="${esc(p.qty)}" title="Fill the ticket with a sell of all ${esc(p.qty)}">EXIT</button></td></tr>`;
+    }).join('') : '<tr><td colspan="7" class="empty">Flat — no open positions</td></tr>';
     $('pos-upl').innerHTML = summary ?? (pos.length ? `U P&amp;L <span class="${dir(upl)}">${money(upl, true)}</span>` : '');
   }
 
@@ -867,6 +920,11 @@
     dest.innerHTML = `<option value="alpaca">${isLive() ? 'Alpaca LIVE account (real money)' : 'Alpaca paper account'}</option>`
       + S.portfolios.map((n) => `<option value="${esc(n)}">Local portfolio · ${esc(n)}</option>`).join('');
     if ([...dest.options].some((o) => o.value === cur)) dest.value = cur;
+    // Demo prices never reach a broker, so start on the local portfolio.
+    if (S.config?.demo_mode && dest.value === 'alpaca' && S.portfolios.length) {
+      dest.value = S.portfolios[0];
+      if (S.posSource === 'alpaca') setPosSource(S.portfolios[0]);
+    }
     opts($('pilot-portfolio'));
     if (S.autopilot?.config?.portfolio) $('pilot-portfolio').value = S.autopilot.config.portfolio;
     updateTicketMode();
@@ -882,7 +940,7 @@
 
   function showPortfolio(view) {
     S.pfView = view || null;
-    if (!view) { $('pos-body').innerHTML = '<tr><td colspan="6" class="empty">—</td></tr>'; return; }
+    if (!view) { $('pos-body').innerHTML = '<tr><td colspan="7" class="empty">—</td></tr>'; return; }
     renderPositions(view.positions || [],
       `<span title="Cash ${money(view.cash)} · realized ${money(view.realized_pl, true)} · started ${money(view.starting_cash)}">EQ ${money(view.equity)} <span class="${dir(view.total_return_pct)}">${signed(view.total_return_pct, 2, '%')}</span></span>`);
   }
@@ -904,7 +962,7 @@
     if (src === 'alpaca') {
       if (S.account?.connected) renderPositions(S.account.positions || []); else setAccount(S.account);
     } else {
-      $('pos-body').innerHTML = '<tr><td colspan="6" class="empty">Loading…</td></tr>';
+      $('pos-body').innerHTML = '<tr><td colspan="7" class="empty">Loading…</td></tr>';
       refreshPortfolio();
     }
   }
@@ -923,7 +981,12 @@
     } catch (err) { toast(err.message, 4000); }
   });
 
-  $('pos-body').addEventListener('click', (e) => { const r = e.target.closest('tr[data-sym]'); if (r) loadSymbol(r.dataset.sym); });
+  $('pos-body').addEventListener('click', (e) => {
+    const r = e.target.closest('tr[data-sym]'); if (!r) return;
+    loadSymbol(r.dataset.sym);
+    const exit = e.target.closest('[data-exit]');
+    if (exit) fillTicket({ symbol: r.dataset.sym, side: 'SELL', qty: Math.floor(+exit.dataset.exit), dest: S.posSource });
+  });
   $('orders-body').addEventListener('click', async (e) => {
     const c = e.target.closest('.cancel'); if (!c) return;
     if (!confirm(`Cancel this ${isLive() ? 'LIVE' : 'paper'} order?`)) return;
@@ -962,53 +1025,121 @@
     const btn = $('tk-submit');
     btn.textContent = `SEND ${side}`;
     btn.className = `btn ${side === 'BUY' ? 'btn-buy' : 'btn-sell'}`;
+    updateTicketMode();
   }
   document.querySelector('.side-toggle').addEventListener('click', (e) => {
     const b = e.target.closest('button[data-side]'); if (b) setSide(b.dataset.side);
   });
-  function updateTicketEst() {
-    const q = S.quotes[$('tk-sym').value.trim().toUpperCase()];
-    const qty = +$('tk-qty').value || 0;
-    $('tk-est').textContent = q?.last ? `${money(q.last * qty)} @ ${px(q.last)}` : '—';
+  // The form as the server's ticket. Hidden fields are left out.
+  function readTicket() {
+    const t = { symbol: $('tk-sym').value.trim().toUpperCase(), side: S.side.toLowerCase(), qty: parseInt($('tk-qty').value, 10) || 0,
+      type: $('tk-type').value };
+    if ($('tk-dest').value !== 'alpaca') return { ...t, type: 'market' };
+    t.time_in_force = $('tk-tif').value;
+    for (const [id, name] of [['tk-limit', 'limit_price'], ['tk-stop', 'stop_price'], ['tk-trail', 'trail_percent'], ['tk-tp', 'take_profit'], ['tk-sl', 'stop_loss']]) {
+      if (!$(id).closest('label').hidden && num($(id).value)) t[name] = +$(id).value;
+    }
+    if (!$('tk-ext').closest('label').hidden && $('tk-ext').checked) t.extended_hours = true;
+    return t;
   }
+
   function updateTicketMode() {
     const dest = $('tk-dest').value;
-    const live = dest === 'alpaca' && isLive();
-    $('tk-sub').textContent = dest !== 'alpaca' ? `LOCAL · ${dest.toUpperCase()} · AT LAST`
-      : live ? 'LIVE MONEY · MKT · DAY' : 'PAPER · MKT · DAY';
+    const broker = dest === 'alpaca';
+    const live = broker && isLive();
+    const type = broker ? $('tk-type').value : 'market';
+    $('tk-type').disabled = !broker;
+    if (!broker) $('tk-type').value = 'market';
+    // Targets and stops go on a market or limit buy, or together on a market sell (an OCO exit).
+    const exits = broker && (type === 'market' || (type === 'limit' && S.side === 'BUY'));
+    document.querySelectorAll('#ticket label[data-for]').forEach((el) => {
+      const need = el.dataset.for.split(' ');
+      el.hidden = !(need.includes('broker') ? broker : need.includes('exits') ? exits : broker && need.includes(type));
+    });
+    $('tk-sub').textContent = !broker ? `LOCAL · ${dest.toUpperCase()} · AT LAST` : live ? 'LIVE MONEY' : 'PAPER';
     $('ticket').closest('.panel').classList.toggle('tk-live', live);
+    updateTicketEst();
   }
-  $('tk-dest').addEventListener('change', updateTicketMode);
-  $('tk-qty').addEventListener('input', updateTicketEst);
-  $('tk-sym').addEventListener('input', updateTicketEst);
+
+  // What the order would cost and risk, from the server: the same checks run again when it is sent.
+  let previewTimer = null, previewReq = 0;
+  function updateTicketEst(soon = false) {
+    const q = S.quotes[$('tk-sym').value.trim().toUpperCase()];
+    const t = readTicket();
+    if (!S.preview || S.preview.key !== JSON.stringify([t, $('tk-dest').value])) {
+      $('tk-est').innerHTML = q?.last && t.qty ? `<b>${money((t.limit_price || t.stop_price || q.last) * t.qty)}</b> at ${px(t.limit_price || t.stop_price || q.last)}` : '—';
+      clearTimeout(previewTimer);
+      previewTimer = setTimeout(previewTicket, soon ? 0 : 500);
+    }
+  }
+  async function previewTicket() {
+    const t = readTicket(), dest = $('tk-dest').value;
+    if (!t.symbol || !(t.qty > 0) || (dest === 'alpaca' && (!S.config?.alpaca_configured || S.config.demo_mode))) return;
+    const req = ++previewReq;
+    const key = JSON.stringify([t, dest]);
+    let html;
+    try {
+      const p = await API.previewOrder(t, dest);
+      if (req !== previewReq) return;
+      const facts = [`<b>${money(p.notional)}</b>${p.equity_pct !== null ? ` · ${p.equity_pct}% of account` : ''}`];
+      if (p.risk !== null) facts.push(`risks <b class="down">${money(p.risk)}</b> (${p.risk_pct}%)`);
+      if (p.reward_risk !== null) facts.push(`<b>${p.reward_risk}</b> to 1`);
+      html = facts.join(' · ') + p.problems.map((x) => `<div class="down">✕ ${esc(x)}</div>`).join('')
+        + p.warnings.filter((x) => dest === 'alpaca' || !x.startsWith('No stop-loss')).map((x) => `<div class="warn">! ${esc(x)}</div>`).join('');
+    } catch (err) {
+      if (req !== previewReq) return;
+      html = `<div class="down">✕ ${esc(err.message)}</div>`;
+    }
+    S.preview = { key };
+    $('tk-est').innerHTML = html;
+  }
+
+  function fillTicket({ symbol, side, qty, dest, type = 'market', limit, stop, target, stopLoss }) {
+    window.Workbench?.show('desk');
+    if (dest && [...$('tk-dest').options].some((o) => o.value === dest)) $('tk-dest').value = dest;
+    if (symbol) $('tk-sym').value = symbol;
+    if (qty) $('tk-qty').value = qty;
+    $('tk-type').value = type;
+    for (const [id, v] of [['tk-limit', limit], ['tk-stop', stop], ['tk-tp', target], ['tk-sl', stopLoss]]) $(id).value = v ?? '';
+    setSide(side || S.side);
+    $('tk-submit').focus();
+  }
+
+  for (const id of ['tk-dest', 'tk-type']) $(id).addEventListener('change', updateTicketMode);
+  for (const id of ['tk-sym', 'tk-qty', 'tk-limit', 'tk-stop', 'tk-trail', 'tk-tp', 'tk-sl']) $(id).addEventListener('input', () => updateTicketEst());
+  for (const id of ['tk-tif', 'tk-ext']) $(id).addEventListener('change', () => updateTicketEst());
+
+  const describe = (t) => `${t.side.toUpperCase()} ${t.qty} ${t.symbol} ${t.type.replace('_', ' ')}${t.limit_price ? ` at ${t.limit_price}` : ''}`
+    + `${t.stop_price ? `, trigger ${t.stop_price}` : ''}${t.trail_percent ? `, trail ${t.trail_percent}%` : ''}`
+    + `${t.take_profit ? `, target ${t.take_profit}` : ''}${t.stop_loss ? `, stop loss ${t.stop_loss}` : ''}`;
 
   $('ticket').addEventListener('submit', async (e) => {
     e.preventDefault();
-    const sym = $('tk-sym').value.trim().toUpperCase();
-    const qty = parseInt($('tk-qty').value, 10);
+    const t = readTicket();
     const msg = $('tk-msg');
     const dest = $('tk-dest').value || 'alpaca';
     if (dest === 'alpaca' && !S.config.alpaca_configured) { msg.innerHTML = '<span class="down">Alpaca keys not configured.</span>'; return; }
-    if (!/^[A-Z][A-Z.]{0,9}$/.test(sym) || !(qty > 0)) { msg.innerHTML = '<span class="down">Enter a symbol and quantity.</span>'; return; }
+    if (!/^[A-Z][A-Z.]{0,9}$/.test(t.symbol) || !(t.qty > 0)) { msg.innerHTML = '<span class="down">Enter a symbol and quantity.</span>'; return; }
     const live = dest === 'alpaca' && isLive();
     if (live) {
       const lim = S.config.live_limits || {};
-      const typed = prompt(`REAL MONEY: ${S.side} ${qty} ${sym} at market on your LIVE Alpaca account.\n`
+      const typed = prompt(`REAL MONEY: ${describe(t)} on your LIVE Alpaca account.\n`
         + `Buys are capped at ${money(lim.max_order_usd)} per order and ${lim.max_orders_per_day ?? '—'} per day.\n\n`
         + 'Type LIVE to send it.');
       if ((typed || '').trim().toUpperCase() !== 'LIVE') { msg.innerHTML = '<span class="muted">Not sent.</span>'; return; }
     } else {
-      const what = dest === 'alpaca' ? `Send PAPER ${S.side} ${qty} ${sym} at market?`
-        : `Record ${S.side} ${qty} ${sym} at the last price in local portfolio "${dest}"?`;
+      const what = dest === 'alpaca' ? `Send PAPER ${describe(t)}?`
+        : `Record ${t.side.toUpperCase()} ${t.qty} ${t.symbol} at the last price in local portfolio "${dest}"?`;
       if (!confirm(what)) return;
     }
     $('tk-submit').disabled = true;
     msg.textContent = 'Routing…';
     try {
-      const res = await API.submitPaperOrder(sym, S.side, qty, dest, live);
+      const res = await API.submitOrder(t, dest, live);
       msg.innerHTML = !res.submitted ? `<span class="down">${esc(res.skipped_reason || 'Not submitted')}</span>`
         : res.fill ? `<span class="up">✓ RECORDED @ ${px(res.fill.price)} · cash ${money(res.fill.cash)}</span>`
         : `<span class="up">✓ ${esc(res.order?.status || 'submitted').toUpperCase()} · ${esc((res.order?.id || '').slice(0, 8))}</span>`;
+      S.preview = null; updateTicketEst();
       refreshAccountSoon();
       if (dest !== 'alpaca') { if (S.posSource !== dest) setPosSource(dest); else refreshPortfolioSoon(); }
     } catch (err) {
@@ -1072,6 +1203,10 @@
     pilotTimer = setTimeout(async () => { try { setAutopilot(await API.getAutopilot()); } catch { /* next event retries */ } }, 400);
   }
 
+  // Measured on real prices; docs/EVALUATION.md has the numbers and how to repeat them.
+  const RULE_WARNING = 'In tests on real prices its rule LOST money, before costs too, and did worse than random entries. '
+    + 'See BACKTEST, rule "desk".';
+
   async function toggleAutopilot(forceOn) {
     const running = !!S.autopilot?.running;
     try {
@@ -1080,11 +1215,11 @@
       const symbols = ($('pilot-syms').value.trim() ? $('pilot-syms').value.split(/[\s,]+/) : S.watchlist)
         .map((x) => x.trim().toUpperCase()).filter(Boolean);
       const mode = $('pilot-mode').value;
-      if (mode === 'paper' && !confirm(`Autopilot will SEND ALPACA PAPER ORDERS for ${symbols.length} symbols on its own. Continue?`)) return;
+      if (mode === 'paper' && !confirm(`Autopilot will SEND ALPACA PAPER ORDERS for ${symbols.length} symbols on its own.\n\n${RULE_WARNING}\n\nContinue?`)) return;
       if (mode === 'live') {
         const lim = S.config.live_limits || {};
         const typed = prompt(`REAL MONEY: the autopilot will buy and sell ${symbols.join(', ')} on your LIVE Alpaca account `
-          + `on its own, with no approval per trade.\n`
+          + `on its own, with no approval per trade.\n\n${RULE_WARNING}\n\n`
           + `Limits: ${money(lim.max_order_usd)} per buy · ${lim.max_orders_per_day ?? '—'} buys/day · `
           + `buys stop after a ${money(lim.max_daily_loss_usd)} day loss. It only sells shares it bought, `
           + `and closes them before the market close.\n\nType LIVE to start.`);
@@ -1174,6 +1309,7 @@
 
   /* ═══ Command line ═══ */
   function runCommand(raw) {
+    if (window.Workbench?.command(raw.trim())) return;
     const parts = raw.trim().toUpperCase().replace(/<GO>/g, '').split(/\s+/).filter(Boolean);
     if (!parts.length) return;
     const [a, b] = parts;
@@ -1208,6 +1344,7 @@
       $('tk-submit').focus();
       return;
     }
+    window.Workbench?.show('desk');
     loadSymbol(a);
     if (['AN', 'ANALYZE', 'JG', 'JUDGE'].includes(b)) analyze(a, kindOf(b));
   }
@@ -1235,6 +1372,10 @@
     // Any letter starts a command, Bloomberg-style.
     if (/^[a-zA-Z]$/.test(e.key) && !e.metaKey && !e.ctrlKey && !e.altKey) $('cmd').focus();
   });
+
+  /* ═══ For workbench.js ═══ */
+  window.Desk = { S, $, store, esc, num, px, money, signed, vol, dir, etTime, ago, countdown, toast, isLive, loadSymbol, setTimeframe,
+    setStudy, fillTicket, sendWatch, refreshAccountSoon, refreshPortfolioSoon };
 
   /* ═══ Go ═══ */
   setSide('BUY');

@@ -6,6 +6,32 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- **Workbench** in the desk: SCANNER, BACKTEST, OPTIONS, ALERTS and RESULTS tabs, custom
+  studies on the chart, new commands (`SCAN`, `BT`, `OC`, `ALERT`, `PERF`, `ASK`, `HALT`).
+- **Study language** (`trader.studies`), shared by charts, scans, alerts and backtests.
+- **Backtester** (`trader.backtest`): costs, random-entry and buy-and-hold comparisons, a
+  held-out period, and a correction for trying many settings. Verdicts in plain words.
+- **Copilot** (`trader.copilot`): Claude with 18 tools, a daily spending limit and no way to
+  trade by itself. Proposals (`trader.proposals`) wait for approval, expire after 15 minutes,
+  are checked again when approved and are sent once. `trader.mcp_server` gives Claude Code the
+  same tools; it is registered in `.mcp.json`, so Claude Code will ask about it.
+- **Order types**: limit, stop, stop limit, trailing stop, target and stop loss, with cost and
+  risk shown first (`trader.orders`).
+- **Options**: chains, Greeks, ten strategies, risk graphs, paper orders with a known worst
+  case (`trader.options`).
+- **Alerts** on a price or any condition; one can start the copilot (`trader.alerts`).
+- **Scoring on real bars** (`trader.performance`), per agent, after costs, against SPY. It
+  replaces Claude looking up closing prices.
+- **HALT** (`trader.halt`): stops every new position everywhere, Robinhood buys included.
+- `docs/EVALUATION.md`: every part graded, the strategies tested on real prices.
+- The copilot's conversation survives a restart of the desk. It is kept in the journal
+  database until NEW erases it.
+- Streamed prices (`trader.price_stream`), off unless `DESK_STREAM_SYMBOLS` is set. Prices then
+  move between two polls; the polls go on as before. Tried on a real paper account on
+  31 December 2026, next to the news bot's own stream.
+- `docs/HANDOFF.md`: what is left to do, and who can do it.
+
 ### Security
 - Without `DESK_TOKEN`, another website open in your browser could read the desk's account
   stream, cancel orders, and through DNS rebinding place them. The desk now answers only
@@ -21,12 +47,38 @@ All notable changes to this project will be documented in this file.
   answered, `trader.status` shows the configured one, and `newsbot replay --model` compares
   versions.
 - Alpaca errors show Alpaca's own reason, code and request id, not only the HTTP status.
-- Dependencies updated: typesafe-sdk 0.7.6, websockets 17.4, fastapi 0.168.4,
+- When Claude does not accept a request, the copilot says why and to press NEW if it happens
+  again.
+- Dependencies updated: typesafe-sdk 0.7.6, websockets 17.4, fastapi 0.170.8,
   uvicorn 0.58.0, requests 2.34.2, pytest 9.2.0, httpx 0.29.0.
 
 ### Fixed
+- Shares stayed open overnight with no stop when the autopilot or the news bot was stopped, or the
+  autopilot was switched to signals, before the close. The desk now sells what each of them bought
+  that day before every close, whether it still runs or not, and says what is still open when you
+  stop one. Your own shares are left alone. The desk has to be running (`trader.day_end`).
+- The desk's order list shows an options spread as its stock and "SPREAD". Both were blank.
+- Six news judgment tests failed on Python 3.14, where TypeSafe's SDK compresses its requests and
+  the test's fake server could not read them. Real judgments were not affected.
+- Penny stocks no longer get into AUTO through Alpaca's most-active list, which has no prices.
+  `TRADER_MIN_PRICE` now applies there too. No order was at risk: the agents check the price
+  again before each one.
+- After an update, the browser could show the new desk with old styles and scripts. The layout
+  broke and HALT TRADING did nothing. Browsers now check for a new version each time. Press
+  Ctrl+Shift+R (Cmd+Shift+R on a Mac) once after this update.
 - The desk listed autopilot orders and calls twice after the page was opened or reloaded.
   The order blotter now shows the price of a waiting stop order.
+- Exits no longer wait for the cooldown or the daily cap, which are limits on buys.
+- Record mode obeys its stops and targets and is flat at the close. Results from before this
+  are not comparable.
+- The autopilot no longer buys what it already holds, and has limits on open positions,
+  exposure and the day's loss.
+- On paper, the news bot closes only its own positions. `newsbot flatten --all` closes all.
+- Signals use completed bars only.
+- A dividend can no longer start a day trade.
+- Local fills never use an old cached price, and demo trades have their own journal.
+- The desk's chart keeps its zoom when it refreshes.
+- An Alpaca sell goes through even when no current price is available.
 - Robinhood options orders were always blocked, even with `TRADER_ALLOW_OPTIONS=true`: the
   guard read stock fields, while Robinhood sends contract ids in legs. Buying to open and
   closing now work. Selling to open, rolls and exercising are blocked, because the request
@@ -184,15 +236,9 @@ All notable changes to this project will be documented in this file.
 - `trader.scan.market_clock`, which nothing called; `trader.alpaca.market_clock` replaces it.
 
 ### Known issues
-Two independent reviews of `d6e0768` found defects that are **not yet fixed**, including
-agents that can place orders after being switched off, flattening that can double-sell or
-strand a working entry, a live daily-order cap that concurrent agents can exceed, and a
-tokenless desk that a page on another origin can read and drive. Each is reproduced by an
-`xfail(strict=True)` test in `tests/regressions/`; `tests/regressions/FINDINGS.md` lists
-them with severity. **Keep live automation disabled** (`ALPACA_LIVE_TRADING=false`,
-`NEWSBOT_EXECUTION=off`, `DESK_AUTOPILOT_MODE=signals`) until they are closed. Set those
-values explicitly rather than commenting them out: `config.load_env` only overrides keys
-present in `.env`, so a commented-out key leaves a stale shell export in force.
+- The built-in technical rule loses money on real prices, before costs too. Measured, not
+  fixed: there was no edge to repair. `docs/EVALUATION.md` has the numbers.
+- Confidence is applied twice when a position is sized (`tests/regressions/FINDINGS.md`).
 
 ---
 

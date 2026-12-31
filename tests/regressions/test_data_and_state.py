@@ -142,7 +142,7 @@ def test_h2_a_partially_failed_flatten_is_not_counted_as_closed(journal, monkeyp
     monkeypatch.setattr(alpaca, "_request", fake_request)
 
     class RealFlattenBroker(FakeBroker):
-        def close_all_positions(self):
+        def flatten_owned(self, prefix):
             return alpaca.close_all_positions()
 
     # 19:52Z is 15:52 ET: eight minutes before the 16:00 close, so the flatten

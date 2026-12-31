@@ -118,7 +118,8 @@ class FakeBroker:
 
     flattens = 0
 
-    def close_all_positions(self):
+    def flatten_owned(self, prefix):
+        assert prefix == "newsbot-"
         self.flattens += 1
         return [{"symbol": "ACME", "status": 200}]
 
@@ -396,7 +397,7 @@ def test_no_flatten_before_window_or_when_off_or_closed(journal):
 
 def test_failed_flatten_is_retried(journal):
     class Flaky(FakeBroker):
-        def close_all_positions(self):
+        def flatten_owned(self, prefix):
             self.flattens += 1
             if self.flattens == 1:
                 raise ConnectionError("down")

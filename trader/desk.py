@@ -1,5 +1,6 @@
 """
-Live trading desk: a browser window onto the agents, plus a manual ticket.
+Live trading desk: charts, scanner, backtester, options, alerts, results, a copilot and an
+order ticket in the browser, and a window onto the agents.
 
     python -m trader.desk            # http://127.0.0.1:8000/desk
 
@@ -18,13 +19,17 @@ news bot's own rules. The AUTOPILOT panel starts and stops the desk autopilot
 live orders on an opted-in live account, which must be confirmed by typing LIVE),
 and the NEWS BOT tab pauses or resumes the news bot's trading. Local paper
 portfolios (trader.portfolios) can be created, viewed and traded from the desk.
-The manual ticket sends Alpaca market orders or records a fill in a local
-portfolio; manual orders are journaled as desk orders. When the configured
+The ticket previews and sends every order type (trader.orders), or records a fill in a
+local portfolio; manual orders are journaled as desk orders. When the configured
 Alpaca account is LIVE (trader.alpaca), each ticket order must be confirmed
 by typing LIVE, and the ALPACA_LIVE_* limits apply to buys.
 
-The news bot itself runs on its own (python -m trader.newsbot run): the desk can
-pause and resume its trading but does not start it or change its rules.
+The other workspaces and the copilot are in trader.workbench. The copilot can only file
+proposals; nothing it suggests is sent until you approve it here.
+
+The desk starts the news bot (DESK_START_NEWSBOT, on by default) and restarts it if it
+stops, and can pause its trading. Its rules live in .env. Demo mode uses a journal of its
+own, so simulated trades never mix with real results.
 
 Access: binds to 127.0.0.1 by default. Without DESK_TOKEN it answers only its own
 page on this machine: other websites open in your browser are refused (see
@@ -41,6 +46,7 @@ import json
 import logging
 import os
 import statistics
+import time
 from collections import deque
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
@@ -56,7 +62,8 @@ from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.responses import JSONResponse
 
-from trader import alpaca, analysis, autotrader, config, jev_news, market_feed, newsbot
+from trader import (alpaca, analysis, autotrader, config, day_end, halt, jev_news, market_feed, newsbot, options, orders,
+                    price_stream, tools, workbench)
 from trader.journal import Journal
 from trader.news_sources import alpaca_configured, get_news_articles
 from trader.portfolios import PortfolioError, Portfolios
@@ -72,6 +79,7 @@ JUDGE_MAX_ARTICLES = 10
 JUDGE_MAX_AGE_HOURS = 24
 JOURNAL_POLL_SECONDS = 2.0
 NEWSBOT_STATUS_SECONDS = 15.0
+MAX_QUOTE_AGE_SECONDS = 15.0
 DESK_ORDER_EVENT = "desk_order"
 DESK_CANCEL_EVENT = "desk_cancel"
 GUARD_EVENTS = {"review", "order_allowed", "order_blocked", "order_submitted"}
@@ -122,7 +130,10 @@ def browser_refusal(path: str, headers: Headers) -> "Optional[Tuple[int, str]]":
 class DeskAccess:
     """ASGI middleware: refuses other websites when there is no DESK_TOKEN, and never lets
     a page put the desk in a frame. With a token these checks are not needed, since another
-    site cannot know it, and they would break desks behind a reverse proxy."""
+    site cannot know it, and they would break desks behind a reverse proxy.
+
+    Browsers must also ask before they reuse a saved file. Otherwise, after an update, they
+    show the new page with old styles and scripts, and buttons such as HALT do nothing."""
 
     def __init__(self, app: Any) -> None:
         self.app = app
@@ -136,14 +147,15 @@ class DeskAccess:
         if refusal:
             return await JSONResponse({"detail": refusal[1]}, status_code=refusal[0])(scope, receive, send)
 
-        async def send_unframed(message: Any) -> None:
+        async def send_with_headers(message: Any) -> None:
             if message["type"] == "http.response.start":
                 headers = MutableHeaders(scope=message)
                 headers["X-Frame-Options"] = "DENY"
                 headers["Content-Security-Policy"] = "frame-ancestors 'none'"
+                headers.setdefault("Cache-Control", "no-cache")
             await send(message)
 
-        await self.app(scope, receive, send_unframed)
+        await self.app(scope, receive, send_with_headers)
 
 
 def default_watchlist() -> List[str]:
@@ -325,6 +337,9 @@ def journal_event(row: Any, settings: Optional[newsbot.Settings] = None) -> Opti
     if kind == newsbot.FLATTEN_EVENT:
         event.update(type="flatten", level="system", message=f"Flatten: {row['detail']}")
         return event
+    if kind == day_end.EVENT:
+        event.update(type="flatten", level="system", message=f"DESK {row['detail']}")
+        return event
     if kind == autotrader.ORDER_EVENT:
         event.update(type="order_submitted", level="success", message=f"AUTO {row['detail']}")
         return event
@@ -332,6 +347,11 @@ def journal_event(row: Any, settings: Optional[newsbot.Settings] = None) -> Opti
         ok = payload.get("submitted")
         event.update(type="order_submitted" if ok else "order_failed", level="success" if ok else "error",
                      message=f"MANUAL {(row['side'] or '').upper()} {row['quantity'] or ''} · {row['detail']}")
+        return event
+    if kind in (workbench.ALERT_EVENT, workbench.HALT_EVENT, workbench.PROPOSAL_EVENT):
+        style = {workbench.ALERT_EVENT: ("alert", "warning"), workbench.HALT_EVENT: ("halt", "warning"),
+                 workbench.PROPOSAL_EVENT: ("order_submitted", "success")}[kind]
+        event.update(type=style[0], level=style[1], message=f"{kind.upper()} {row['detail']}")
         return event
     if kind == DESK_CANCEL_EVENT:
         event.update(type="order_cancelled", level="system", message=f"MANUAL cancel · {row['detail']}")
@@ -346,14 +366,15 @@ def journal_event(row: Any, settings: Optional[newsbot.Settings] = None) -> Opti
 
 def decision_event(row: Any) -> Dict[str, Any]:
     thesis = row["thesis"] or ""
-    source = ("BOT" if thesis.startswith("[newsbot]") else
-              "AUTO" if thesis.startswith(autotrader.THESIS_PREFIX) else "CLAUDE")
+    prefixes = {"[newsbot]": "BOT", autotrader.THESIS_PREFIX: "AUTO", tools.THESIS_PREFIX: "COPILOT"}
+    prefix = next((p for p in prefixes if thesis.startswith(p)), "")
+    source = prefixes.get(prefix, "CLAUDE")
     conf = f" conf {row['confidence']:.2f}" if row["confidence"] is not None else ""
     return {
         "id": f"d{row['id']}", "type": "decision", "timestamp": row["ts"], "symbol": row["symbol"],
         "level": "info",
         "message": f"{source} {row['action'].upper()} @ {row['price']}{conf} · "
-                   f"{thesis.replace('[newsbot] ', '').replace(autotrader.THESIS_PREFIX + ' ', '')[:110]}",
+                   f"{thesis[len(prefix):].strip()[:110]}",
         "data": {k: row[k] for k in row.keys()},
     }
 
@@ -466,10 +487,19 @@ def _f(value: Any) -> Optional[float]:
 
 def _origin(client_order_id: Any) -> str:
     cid = str(client_order_id or "")
-    for prefix, origin in (("newsbot-", "bot"), ("autopilot-", "autopilot"), ("desk-", "desk")):
+    for prefix, origin in (("newsbot-", "bot"), ("autopilot-", "autopilot"), ("desk-", "desk"), ("copilot-", "copilot"),
+                           ("options-", "options")):
         if cid.startswith(prefix):
             return origin
     return "other"
+
+
+def _named(order: Dict[str, Any]) -> Dict[str, Any]:
+    """symbol and side for the blotter. Alpaca leaves both empty on a multi-leg options order."""
+    if order.get("order_class") != "mleg" or order.get("symbol"):
+        return {"symbol": order.get("symbol"), "side": order.get("side")}
+    legs = [options.OCC.match(str(leg.get("symbol") or "")) for leg in order.get("legs") or []]
+    return {"symbol": next((m[1] for m in legs if m), "OPTIONS"), "side": "spread"}
 
 
 def account_snapshot() -> Dict[str, Any]:
@@ -504,8 +534,8 @@ def account_snapshot() -> Dict[str, Any]:
             "unrealized_plpc": (_f(p.get("unrealized_plpc")) or 0) * 100,
         } for p in positions],
         "orders": [{
-            "id": o.get("id"), "client_order_id": o.get("client_order_id"), "symbol": o.get("symbol"),
-            "side": o.get("side"), "qty": _f(o.get("qty")), "filled_qty": _f(o.get("filled_qty")),
+            "id": o.get("id"), "client_order_id": o.get("client_order_id"), **_named(o),
+            "qty": _f(o.get("qty")), "filled_qty": _f(o.get("filled_qty")),
             "filled_avg_price": _f(o.get("filled_avg_price")), "limit_price": _f(o.get("limit_price")),
             "stop_price": _f(o.get("stop_price")),
             "type": o.get("type"), "order_class": o.get("order_class"), "status": o.get("status"),
@@ -539,6 +569,7 @@ class Hub:
         self.journal = journal
         self.clients: Set[DeskClient] = set()
         self.last_quotes: Dict[str, Dict[str, Any]] = {}
+        self.quoted_at: Dict[str, float] = {}
         self.last_account: Optional[Dict[str, Any]] = None
         self.last_event_id = 0
         self.last_decision_id = 0
@@ -547,6 +578,20 @@ class Hub:
         self.loop: Optional[asyncio.AbstractEventLoop] = None
         # Set when the desk runs the news bot itself (DESK_START_NEWSBOT).
         self.newsbot_process: Optional[NewsbotProcess] = None
+
+    def remember(self, quotes: Dict[str, Dict[str, Any]], priced: Optional[Iterable[str]] = None) -> None:
+        """priced: the symbols whose last price is new, if not all of them."""
+        self.last_quotes.update(quotes)
+        self.quoted_at.update(dict.fromkeys(quotes if priced is None else priced, time.monotonic()))
+
+    def quotes_for(self, symbols: List[str]) -> Dict[str, Dict[str, Any]]:
+        """Quotes at most a few polls old. A symbol nobody watches any more keeps its last quote
+        in memory, and an order or a valuation must not use that."""
+        oldest = time.monotonic() - max(MAX_QUOTE_AGE_SECONDS, 3 * quote_interval_seconds())
+        stale = [s for s in symbols if self.quoted_at.get(s, float("-inf")) < oldest]
+        if stale:
+            self.remember(market_feed.get_quotes(stale))
+        return {s: self.last_quotes[s] for s in symbols if self.quoted_at.get(s, float("-inf")) >= oldest}
 
     def newsbot_snapshot(self) -> Dict[str, Any]:
         status = newsbot_status(self.journal)
@@ -581,6 +626,9 @@ class Hub:
         self.last_decision_id = decisions[0]["id"] if decisions else 0
         for loop in (self._quote_loop, self._account_loop, self._journal_loop, self._newsbot_loop):
             self.tasks.append(asyncio.create_task(loop()))
+        stream = self.make_price_stream()
+        if stream:
+            self.tasks.append(asyncio.create_task(stream.run()))
 
     async def stop(self) -> None:
         for task in self.tasks:
@@ -637,17 +685,35 @@ class Hub:
                 except Exception:
                     logger.exception("News bot status failed")
 
+    async def share_quotes(self, quotes: Dict[str, Dict[str, Any]], priced: Optional[Iterable[str]] = None) -> None:
+        self.remember(quotes, priced)
+        for client in list(self.clients):
+            mine = {s: q for s, q in quotes.items() if s in client.symbols}
+            if mine and not await client.send({"type": "quotes", "data": mine}):
+                self.clients.discard(client)
+
+    def make_price_stream(self) -> Optional[price_stream.PriceStream]:
+        """Moves prices between two polls (DESK_STREAM_SYMBOLS). The polls go on either way."""
+        try:
+            limit = price_stream.max_symbols()
+        except ValueError as exc:
+            logger.error(f"{exc}: prices are polled, not streamed")
+            return None
+        if not limit or market_feed.demo_mode_enabled() or not alpaca_configured():
+            return None
+
+        def known(symbol: str) -> Optional[Dict[str, Any]]:
+            quote = self.last_quotes.get(symbol)
+            return quote if quote and quote.get("source") == "alpaca" else None
+        return price_stream.PriceStream(self.watched, known, self.share_quotes, self.system_event, limit)
+
     async def _quote_loop(self) -> None:
         while True:
             symbols = self.watched()
             if symbols:
                 try:
                     quotes = await run_in_threadpool(market_feed.get_quotes, symbols)
-                    self.last_quotes.update(quotes)
-                    for client in list(self.clients):
-                        mine = {s: q for s, q in quotes.items() if s in client.symbols}
-                        if mine and not await client.send({"type": "quotes", "data": mine}):
-                            self.clients.discard(client)
+                    await self.share_quotes(quotes)
                 except Exception:
                     logger.exception("Quote poll failed")
             await asyncio.sleep(quote_interval_seconds())
@@ -674,6 +740,19 @@ class OrderRequest(BaseModel):
     destination: str = Field(default="alpaca", min_length=1, max_length=40)
     # Must be true for an order to the LIVE (real money) Alpaca account.
     confirm_live: bool = False
+    # The rest of the ticket, for Alpaca only (trader.orders).
+    type: str = Field(default="market", max_length=20)
+    limit_price: Optional[float] = None
+    stop_price: Optional[float] = None
+    trail_percent: Optional[float] = None
+    trail_price: Optional[float] = None
+    take_profit: Optional[float] = None
+    stop_loss: Optional[float] = None
+    time_in_force: str = Field(default="day", max_length=4)
+    extended_hours: bool = False
+
+    def ticket(self) -> Dict[str, Any]:
+        return self.model_dump(exclude={"destination", "confirm_live"}, exclude_none=True)
 
 
 class PortfolioRequest(BaseModel):
@@ -703,10 +782,12 @@ def create_app(journal: Optional[Journal] = None, background: bool = True,
                newsbot_process: Optional[NewsbotProcess] = None) -> FastAPI:
     """start_agents (default: same as background) starts the news bot and the
     autopilot per AgentSettings when the server starts."""
-    journal = journal or Journal()
+    journal = journal or Journal(config.desk_journal_path())
     hub = Hub(journal)
     portfolios = Portfolios(journal.path)
     portfolios.ensure_default()
+    bench = workbench.Workbench(hub, journal, portfolios)
+
     def pilot_universe() -> List[str]:
         # Demo mode has no screeners: AUTO uses the watchlist so the autopilot still has work.
         if market_feed.demo_mode_enabled():
@@ -723,6 +804,16 @@ def create_app(journal: Optional[Journal] = None, background: bool = True,
     proc = newsbot_process or NewsbotProcess(log_path=journal.path.with_name("newsbot.log"),
                                              on_change=process_changed)
     hub.newsbot_process = proc
+
+    def newsbot_flatten_minutes() -> int:
+        settings = bot_settings()
+        return settings.flatten_minutes if settings else newsbot.Settings.flatten_minutes
+
+    closing = day_end.DayEnd([
+        day_end.Agent("news bot", newsbot.ORDER_PREFIX, newsbot_flatten_minutes, lambda: proc.running),
+        day_end.Agent("autopilot", autotrader.ORDER_PREFIX, lambda: autotrader.Limits.from_env().flatten_minutes,
+                      lambda: pilot.running),
+    ], journal, lambda message: hub.system_event(message, level="error"))
 
     async def launch_agents() -> None:
         settings = agent_settings()
@@ -753,10 +844,12 @@ def create_app(journal: Optional[Journal] = None, background: bool = True,
         hub.loop = asyncio.get_running_loop()
         if background:
             hub.start()
-            hub.tasks.append(asyncio.create_task(proc.watch()))
+            hub.tasks += [asyncio.create_task(proc.watch()), asyncio.create_task(closing.run()),
+                          *(asyncio.create_task(loop()) for loop in bench.loops())]
         if background if start_agents is None else start_agents:
             await launch_agents()
         yield
+        bench.copilot.stop()
         await pilot.stop(announce=False)
         await run_in_threadpool(proc.stop)
         await hub.stop()
@@ -766,16 +859,11 @@ def create_app(journal: Optional[Journal] = None, background: bool = True,
     app.state.hub = hub
     app.state.autopilot = pilot
     app.state.portfolios = portfolios
-
-    def quotes_for(symbols: List[str]) -> Dict[str, Dict[str, Any]]:
-        missing = [s for s in symbols if s not in hub.last_quotes]
-        fresh = market_feed.get_quotes(missing) if missing else {}
-        hub.last_quotes.update(fresh)
-        return {s: hub.last_quotes[s] for s in symbols if s in hub.last_quotes}
+    app.state.day_end = closing
 
     def portfolio_view(name: str) -> Dict[str, Any]:
         p = portfolios.get(name)
-        return {**portfolios.valuation(name, quotes_for([h["symbol"] for h in p["holdings"]])),
+        return {**portfolios.valuation(name, hub.quotes_for([h["symbol"] for h in p["holdings"]])),
                 "fills": portfolios.fills(name, 25)}
 
     def capital_for(source: str, symbol: str) -> "tuple[float, float, str]":
@@ -920,7 +1008,8 @@ def create_app(journal: Optional[Journal] = None, background: bool = True,
                 hub.system_event("News bot started from the desk")
         else:
             await run_in_threadpool(proc.stop)
-            hub.system_event("News bot stopped from the desk")
+            held = await run_in_threadpool(day_end.held, newsbot.ORDER_PREFIX)
+            hub.system_event(f"News bot stopped from the desk{day_end.still_open(held)}")
         status = await run_in_threadpool(hub.newsbot_snapshot)
         await hub.broadcast({"type": "newsbot", "data": status})
         return status
@@ -960,15 +1049,19 @@ def create_app(journal: Optional[Journal] = None, background: bool = True,
         if not symbol:
             raise HTTPException(400, "Invalid symbol")
         if req.destination != "alpaca":
-            price = (await run_in_threadpool(quotes_for, [symbol])).get(symbol, {}).get("last")
+            if req.type != "market" or any(k in req.ticket() for k in ("limit_price", "stop_price", "take_profit", "stop_loss")):
+                raise HTTPException(400, "A local portfolio only records fills at the current price: use a plain market ticket")
+            price = (await run_in_threadpool(hub.quotes_for, [symbol])).get(symbol, {}).get("last")
             if not price:
                 raise HTTPException(400, f"No live price for {symbol}")
             try:
+                if req.side.lower() == "buy":
+                    halt.check()
                 fill = await run_in_threadpool(lambda: portfolios.record_fill(
                     req.destination, symbol, req.side, req.qty, price, source="desk", note="manual"))
                 result = {"submitted": True, "fill": fill, "destination": req.destination}
                 detail = f"{symbol} {req.qty} @ {price} recorded in {req.destination}"
-            except PortfolioError as exc:
+            except (PortfolioError, halt.HaltedError) as exc:
                 result = {"submitted": False, "skipped_reason": str(exc), "destination": req.destination}
                 detail = f"{symbol} not recorded in {req.destination}: {exc}"
             await run_in_threadpool(lambda: journal.log_event(
@@ -985,12 +1078,13 @@ def create_app(journal: Optional[Journal] = None, background: bool = True,
             raise HTTPException(400, "ALPACA_TRADING_BASE_URL is not a usable Alpaca account")
         if mode == "live" and not req.confirm_live:
             raise HTTPException(400, "This is the LIVE (real money) account: confirm the order to send it")
-        payload = alpaca.market_order_payload(symbol, req.side, req.qty)
+        ticket = {**req.ticket(), "symbol": symbol}
         quote = hub.last_quotes.get(symbol) or {}
         try:
-            order = await run_in_threadpool(alpaca.submit_order, payload)
-            result = {"submitted": True, "order": order}
-            detail = f"{symbol} market order {order.get('status', 'submitted')} {str(order.get('id', ''))[:8]}"
+            placed = await run_in_threadpool(orders.place, ticket, quote)
+            order = placed["order"]
+            result = {"submitted": True, "order": order, "preview": placed["preview"]}
+            detail = f"{symbol} {req.type.replace('_', ' ')} order {order.get('status', 'submitted')} {str(order.get('id', ''))[:8]}"
         except Exception as exc:
             result = {"submitted": False, "skipped_reason": str(exc)}
             detail = f"{symbol} rejected: {exc}"
@@ -999,7 +1093,7 @@ def create_app(journal: Optional[Journal] = None, background: bool = True,
         await run_in_threadpool(lambda: journal.log_event(
             DESK_ORDER_EVENT, tool="desk", symbol=symbol, side=req.side.lower(), quantity=req.qty,
             price=quote.get("last"), detail=detail,
-            payload={**result, "request": payload, "account": mode}))
+            payload={**result, "request": ticket, "account": mode}))
         return result
 
     @app.post("/api/desk/orders/{order_id}/cancel", dependencies=auth)
@@ -1030,6 +1124,7 @@ def create_app(journal: Optional[Journal] = None, background: bool = True,
                 "autopilot": await run_in_threadpool(pilot.status),
                 "portfolios": portfolios.names(),
                 "account": hub.last_account,
+                "workbench": await run_in_threadpool(bench.hello),
             }
             await client.send({"type": "hello", "data": hello})
             while True:
@@ -1046,6 +1141,7 @@ def create_app(journal: Optional[Journal] = None, background: bool = True,
         finally:
             hub.clients.discard(client)
 
+    workbench.install(app, bench, auth)
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
     return app
 
@@ -1097,12 +1193,16 @@ def main(argv: "tuple[str, ...] | List[str]" = ()) -> int:
     import uvicorn
 
     parser = argparse.ArgumentParser(prog="python -m trader.desk")
-    parser.add_argument("command", nargs="?", choices=["serve", "service"], default="serve",
-                        help="serve (default): run the desk and its agents; service: print a systemd "
-                             "user service that keeps them running")
-    if parser.parse_args(list(argv)).command == "service":
+    parser.add_argument("command", nargs="?", choices=["serve", "demo", "service"], default="serve",
+                        help="serve (default): run the desk and its agents; demo: the same with simulated "
+                             "prices, whatever .env says; service: print a systemd user service that "
+                             "keeps them running")
+    command = parser.parse_args(list(argv)).command
+    if command == "service":
         return print_service()
     config.load_env()
+    if command == "demo":
+        os.environ["DESK_DEMO_MODE"] = "true"       # after .env, which overrides the shell
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     host = os.getenv("DESK_HOST", "127.0.0.1")
     port = int(os.getenv("DESK_PORT", "8000"))
