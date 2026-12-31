@@ -14,7 +14,13 @@ data and order entry. This project adds three things Robinhood does not:
 | `python -m trader.scan` | Today's candidates: the user's watchlist plus Alpaca's most-active stocks and movers, ranked with Jev (fresh material news first). |
 | `python -m trader.news SYMBOL --json` | Jev's judgment of each recent headline: relevance, direction, materiality, event type, plus a weighted score. |
 | `python -m trader.sizing ...` | Largest quantity that fits the percentage limits, and a suggested stop-loss. |
-| `python -m trader.journal ...` | Records every decision with its reasoning; scores it later. |
+| `python -m trader.journal ...` | Records every decision with its reasoning. |
+| `python -m trader.performance score` / `report` | Replays finished decisions on real bars; results per agent. |
+
+The `trader` MCP server, when enabled, adds `scan_market`, `backtest_rule`, `read_studies`,
+`option_chain`, `analyze_options`, `get_performance`, alerts and `propose_order` for Alpaca and
+the local portfolios. Proposals wait in the desk for the user: never approve one yourself or
+call the desk's address to do so. Backtest a rule before you call it a reason to trade.
 
 Run them from the project root with the project's virtualenv (`.venv/bin/python -m ...`
 if `python` is not the venv's).
@@ -105,13 +111,11 @@ Starting rules. They are hypotheses for the journal to test, not proven edges:
    records. A single `stop_market` or `stop_limit` sell is the alternative.
 
 ### 6. Score past decisions
-For each row from `python -m trader.journal pending`, get the closing price of that
-decision's trading day (`get_equity_historicals`, `interval="day"`, `end_time` the next
-calendar date, or that day's bar is left out) and record it:
-`python -m trader.journal outcome --id ID --price CLOSE`.
-`python -m trader.journal summary` reports hit rate and average signed return. Only
-suggest moving from review to live mode when the user asks, and show them the summary
-when they do: a small sample proves little.
+`python -m trader.performance score` replays every finished decision on real 5-minute bars;
+do not look up closing prices by hand. `python -m trader.performance report` then gives each
+agent's result after costs and against SPY, and says whether it could be luck. Quote its
+verdict as it stands. Only suggest moving from review to live mode when the user asks, and
+show them that report when they do: a small sample proves little.
 
 ## Scheduled runs (autopilot)
 

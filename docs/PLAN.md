@@ -1,6 +1,13 @@
 # Plan
 
-The tool is being rebuilt around Claude Code and Robinhood's MCP tools. Robinhood
+> **Status, 30 December 2026.** Phase 1 is done. Phase 2's scoring is automatic
+> (`trader.performance`) and Phase 3's bot is built. Neither has yet produced a record on real
+> decisions, so **Phase 4 is blocked**. The technical rule was tested on past prices and loses
+> money: see [EVALUATION.md](EVALUATION.md), which also lists what to do next. Added since this
+> plan was written: the workbench (scanner, backtester, options, alerts, results), the copilot
+> with its approval queue, and the kill switch.
+
+The tool was rebuilt around Claude Code and Robinhood's MCP tools. Robinhood
 covers market data, indicators, account data and order entry, so this repository keeps
 only what Robinhood does not provide: enforced limits, cheap always-on judgment (Jev),
 a playbook, and a record of results. The old standalone version is tagged `v1-legacy`.
@@ -20,8 +27,8 @@ a playbook, and a record of results. The old standalone version is tagged `v1-le
 - Score each day's decisions at the close. After enough decisions to mean something
   (for example 50 or more across at least 20 trading days), compare the hit rate and
   average return with simple baselines such as holding the same symbols for the day.
-- Improve scoring: judge each trade against its own stop and target within the day
-  (from intraday bars), not only against the close.
+- Done: `trader.performance` judges each trade against its own stop and target within the
+  day, from 5-minute bars, after costs and against SPY.
 
 Done so far for automation: `python -m trader.scan` finds candidates on its own
 (watchlist plus Alpaca's most-active and movers screeners, ranked with Jev).
@@ -48,9 +55,8 @@ Alpaca news stream ─► trader.newsbot ─► Jev (one request per headline, ~
 ### Scope and safety rules
 
 - **No approval step.** The bot places orders on its own.
-- **Alpaca paper trading only.** Order functions refuse to run unless
-  `ALPACA_TRADING_BASE_URL` is `https://paper-api.alpaca.markets`. Live execution is out
-  of scope until Phase 2/3 results justify it (see Phase 4). Robinhood cannot be driven
+- **Alpaca paper trading by default.** Live orders need `ALPACA_LIVE_TRADING=true` as well as
+  the live address, and stay off until Phase 2/3 results justify them (see Phase 4). Robinhood cannot be driven
   this way: its orders only go through Claude's MCP tools.
 - **Execution is opt-in:** `NEWSBOT_EXECUTION=off` (default: signals are journaled only)
   or `paper`.
@@ -69,7 +75,7 @@ Differences from the design below:
 
 - `run` flattens itself `NEWSBOT_FLATTEN_MINUTES` (default 10) before the close from
   Alpaca's clock, so early-close days (13:00) are covered; the 15:50 cron `flatten` is a
-  backup. `NEWSBOT_ENTRY_CUTOFF_MINUTES` (default 15, must exceed the flatten) blocks new
+  backup. Both close only the bot's own positions. `NEWSBOT_ENTRY_CUTOFF_MINUTES` (default 15, must exceed the flatten) blocks new
   entries before that. Bracket legs are day orders: anything open at the close would be
   held overnight with no stop.
 - Stream errors after authentication are logged, not fatal; only auth errors stop `run`.
@@ -145,9 +151,8 @@ Differences from the design below:
 - Add `websockets` to `requirements.txt`.
 
 **`trader/autopilot.py`**, Claude's part, run by cron:
-- `score` (16:20 ET): `claude -p` with the day-trader skill, `--permission-mode dontAsk`,
-  and `--allowedTools` limited to read-only Robinhood tools plus
-  `Bash(python -m trader.journal *)`, to fill in outcomes for pending decisions.
+- `score` (16:20 ET): first built on `claude -p`; now plain code (`trader.performance`), which
+  is faster, free and gives the same answer every time.
 - `review` (after scoring): Claude reads `journal list`/`events`, breaks results down by
   event type and probability bucket, and writes a report to `data/runs/<ts>/report.md`
   proposing threshold changes. It never edits `.env`.

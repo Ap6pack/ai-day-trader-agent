@@ -6,6 +6,26 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- **Workbench** in the desk: SCANNER, BACKTEST, OPTIONS, ALERTS and RESULTS tabs, custom
+  studies on the chart, new commands (`SCAN`, `BT`, `OC`, `ALERT`, `PERF`, `ASK`, `HALT`).
+- **Study language** (`trader.studies`), shared by charts, scans, alerts and backtests.
+- **Backtester** (`trader.backtest`): costs, random-entry and buy-and-hold comparisons, a
+  held-out period, and a correction for trying many settings. Verdicts in plain words.
+- **Copilot** (`trader.copilot`): Claude with 18 tools, a daily spending limit and no way to
+  trade by itself. Proposals (`trader.proposals`) wait for approval, expire after 15 minutes,
+  are checked again when approved and are sent once. `trader.mcp_server` gives Claude Code the
+  same tools; it is registered in `.mcp.json`, so Claude Code will ask about it.
+- **Order types**: limit, stop, stop limit, trailing stop, target and stop loss, with cost and
+  risk shown first (`trader.orders`).
+- **Options**: chains, Greeks, ten strategies, risk graphs, paper orders with a known worst
+  case (`trader.options`).
+- **Alerts** on a price or any condition; one can start the copilot (`trader.alerts`).
+- **Scoring on real bars** (`trader.performance`), per agent, after costs, against SPY. It
+  replaces Claude looking up closing prices.
+- **HALT** (`trader.halt`): stops every new position everywhere, Robinhood buys included.
+- `docs/EVALUATION.md`: every part graded, the strategies tested on real prices.
+
 ### Security
 - Without `DESK_TOKEN`, another website open in your browser could read the desk's account
   stream, cancel orders, and through DNS rebinding place them. The desk now answers only
@@ -25,6 +45,17 @@ All notable changes to this project will be documented in this file.
   uvicorn 0.58.0, requests 2.34.2, pytest 9.2.0, httpx 0.29.0.
 
 ### Fixed
+- Exits no longer wait for the cooldown or the daily cap, which are limits on buys.
+- Record mode obeys its stops and targets and is flat at the close. Results from before this
+  are not comparable.
+- The autopilot no longer buys what it already holds, and has limits on open positions,
+  exposure and the day's loss.
+- On paper, the news bot closes only its own positions. `newsbot flatten --all` closes all.
+- Signals use completed bars only.
+- A dividend can no longer start a day trade.
+- Local fills never use an old cached price, and demo trades have their own journal.
+- The desk's chart keeps its zoom when it refreshes.
+- An Alpaca sell goes through even when no current price is available.
 - Robinhood options orders were always blocked, even with `TRADER_ALLOW_OPTIONS=true`: the
   guard read stock fields, while Robinhood sends contract ids in legs. Buying to open and
   closing now work. Selling to open, rolls and exercising are blocked, because the request
@@ -182,15 +213,9 @@ All notable changes to this project will be documented in this file.
 - `trader.scan.market_clock`, which nothing called; `trader.alpaca.market_clock` replaces it.
 
 ### Known issues
-Two independent reviews of `d6e0768` found defects that are **not yet fixed**, including
-agents that can place orders after being switched off, flattening that can double-sell or
-strand a working entry, a live daily-order cap that concurrent agents can exceed, and a
-tokenless desk that a page on another origin can read and drive. Each is reproduced by an
-`xfail(strict=True)` test in `tests/regressions/`; `tests/regressions/FINDINGS.md` lists
-them with severity. **Keep live automation disabled** (`ALPACA_LIVE_TRADING=false`,
-`NEWSBOT_EXECUTION=off`, `DESK_AUTOPILOT_MODE=signals`) until they are closed. Set those
-values explicitly rather than commenting them out: `config.load_env` only overrides keys
-present in `.env`, so a commented-out key leaves a stale shell export in force.
+- The built-in technical rule loses money on real prices, before costs too. Measured, not
+  fixed: there was no edge to repair. `docs/EVALUATION.md` has the numbers.
+- Confidence is applied twice when a position is sized (`tests/regressions/FINDINGS.md`).
 
 ---
 
