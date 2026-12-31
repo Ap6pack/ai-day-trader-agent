@@ -67,7 +67,8 @@ CREATE TABLE IF NOT EXISTS decisions (
 # Added after the first release, so existing journals get them on opening.
 # stop, target: where the decision said to get out. result_return, result_exit: what those
 # exits would have earned that day, before costs (trader.performance).
-DECISION_COLUMNS = {"stop": "REAL", "target": "REAL", "result_return": "REAL", "result_exit": "TEXT"}
+DECISION_COLUMNS = {"stop": "REAL", "target": "REAL", "result_return": "REAL", "result_exit": "TEXT",
+                    "result_ts": "INTEGER", "market_return": "REAL"}
 
 
 def _now() -> datetime:
@@ -258,11 +259,19 @@ class Journal:
                 (outcome_price, outcome_price / entry_price - 1, _iso(now or _now()), decision_id),
             )
 
-    def set_result(self, decision_id: int, result_return: float, result_exit: str) -> None:
-        """What the decision's own stop, target and end-of-day exit would have earned."""
+    def set_result(self, decision_id: int, result_return: float, result_exit: str, result_ts: int,
+                   market_return: Optional[float]) -> None:
+        """What the decision's own stop, target or end-of-day exit would have earned, when it
+        got out, and what SPY did over the same time."""
         with closing(self._connect()) as conn, conn:
-            conn.execute("UPDATE decisions SET result_return = ?, result_exit = ? WHERE id = ?",
-                         (result_return, result_exit, decision_id))
+            conn.execute("UPDATE decisions SET result_return = ?, result_exit = ?, result_ts = ?, market_return = ? "
+                         "WHERE id = ?", (result_return, result_exit, result_ts, market_return, decision_id))
+
+    def close_unscored(self, decision_id: int, why: str, now: Optional[datetime] = None) -> None:
+        """Stop trying to score a decision. It keeps no outcome, so it is in no average."""
+        with closing(self._connect()) as conn, conn:
+            conn.execute("UPDATE decisions SET outcome_ts = ?, result_exit = ? WHERE id = ?",
+                         (_iso(now or _now()), why, decision_id))
 
     def scored_decisions(self, since: Optional[datetime] = None) -> List[sqlite3.Row]:
         with closing(self._connect()) as conn:

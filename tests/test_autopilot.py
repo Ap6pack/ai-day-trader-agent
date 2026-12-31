@@ -20,17 +20,16 @@ def test_allowed_tools_never_include_order_placement():
 
 
 def test_review_only_gets_the_journal_and_status():
-    assert autopilot.REVIEW_TOOLS == ["Bash(python -m trader.journal *)", "Bash(python -m trader.status)",
-                                      "Bash(.venv/bin/python -m trader.journal *)",
-                                      "Bash(.venv/bin/python -m trader.status)"]
+    assert autopilot.REVIEW_TOOLS == [
+        f"Bash({py} -m trader.{command})" for py in ("python", ".venv/bin/python")
+        for command in ("journal *", "performance report*", "status")]
     assert not any("order" in t or "mcp__" in t for t in autopilot.REVIEW_TOOLS)
     assert "Do not edit any file" in autopilot.REVIEW_PROMPT
 
 
 def test_every_prompt_tells_claude_to_run_plain_commands():
     # A chained `source ... && python -m ...` command is denied by the allowlist in dontAsk mode.
-    prompts = [autopilot.SCORE_PROMPT, autopilot.REVIEW_PROMPT,
-               autopilot.run_prompt([], "review", None, NOW)]
+    prompts = [autopilot.REVIEW_PROMPT, autopilot.run_prompt([], "review", None, NOW)]
     for prompt in prompts:
         assert "no `source`" in prompt and "`&&`" in prompt
     assert "Bash(.venv/bin/python -m trader.status)" in autopilot.allowed_tools("x")
@@ -105,3 +104,13 @@ def test_cron_schedule_includes_bot_flatten_score_review(capsys):
     for fragment in ("trader.newsbot run", "trader.newsbot flatten", "trader.autopilot score",
                      "trader.autopilot review"):
         assert fragment in out
+
+
+def test_scoring_uses_prices_not_claude(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(autopilot, "RUNS_DIR", tmp_path)
+    monkeypatch.setattr(autopilot, "invoke_claude", lambda *a, **k: pytest.fail("scoring must not call Claude"))
+    monkeypatch.setattr(autopilot, "notify", lambda *a: None)
+    monkeypatch.setattr(autopilot.performance, "score", lambda journal, now: {
+        "pending": 2, "scored": 0, "skipped": [], "errors": ["alpaca: down"]})
+    assert autopilot.cmd_score(NOW) == 1, "a run that scored nothing because prices failed must not look fine"
+    assert json.loads(capsys.readouterr().out)["errors"] == ["alpaca: down"]
